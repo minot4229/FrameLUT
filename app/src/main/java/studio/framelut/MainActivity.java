@@ -35,6 +35,8 @@ public final class MainActivity extends Panel implements ReceiverService.Ui,Phot
     LinearLayout root,header,meta,recent,lookRow,controls,editing,empty;
     HorizontalScrollView timeline,scroller;
     TextView connect,connectionMini,filename,follow,status,strengthValue,editName,save,emptyConnect;
+    TextView directButton;
+    DirectController direct;
     FrameLayout viewBox;
     PhotoView plane;
     SeekBar slider;
@@ -78,6 +80,7 @@ public final class MainActivity extends Panel implements ReceiverService.Ui,Phot
         looks.add(Look.ORIGINAL);
         for(int k=0;k<4;k++)looks.add(Look.preset(k));
         for(Look l:looks)if(l.id.equals(restoreId))chosen=l;
+        direct=new DirectController(this);
         buildScreen();
         fillLookBar();
         fillHistory();
@@ -94,10 +97,12 @@ public final class MainActivity extends Panel implements ReceiverService.Ui,Phot
     }
     @Override protected void onStop(){
         if(ReceiverService.screen==this)ReceiverService.screen=null;
+        if(direct.active())direct.disconnect("应用已退到后台，请重新连接");
         super.onStop();
     }
     @Override protected void onDestroy(){
         closed=true;loadSeq++;renderSeq++;thumbSeq++;historySeq++;
+        direct.close();
         if(connection!=null)connection.dismiss();
         main.removeCallbacksAndMessages(null);
         io.shutdown();colors.shutdownNow();thumbs.shutdownNow();
@@ -116,7 +121,9 @@ public final class MainActivity extends Panel implements ReceiverService.Ui,Phot
         gap(header,8);
         connectionMini=add(header,label("",11,MUTED,false),0,MATCH,1);
         ellipsis(connectionMini);
-        connect=add(header,pill("连接相机",TEXT,SOFT,this::connectionPanel),WRAP,36,0);
+        directButton=add(header,pill("相机直连",ACCENT,SOFT,direct::open),WRAP,36,0);
+        gap(header,6);
+        connect=add(header,pill("FTP",TEXT,SOFT,this::connectionPanel),WRAP,36,0);
         viewBox=add(root,new FrameLayout(this),MATCH,0,1);
         plane=new PhotoView(this,this);
         viewBox.addView(plane,new FrameLayout.LayoutParams(MATCH,MATCH));
@@ -127,7 +134,7 @@ public final class MainActivity extends Panel implements ReceiverService.Ui,Phot
         add(empty,label("开始看片",22,TEXT,true),WRAP,34,0);
         add(empty,label("从相机接收，或打开手机里的照片",13,MUTED,false),WRAP,29,0);
         gap(empty,17);
-        emptyConnect=add(empty,pill("连接相机",BG,ACCENT,this::connectionPanel),160,44,0);
+        emptyConnect=add(empty,pill("FTP 收图",BG,ACCENT,this::connectionPanel),160,44,0);
         gap(empty,5);
         add(empty,pill("打开本机照片",TEXT,0x00000000,()->pick(PICK_PHOTO)),160,41,0);
         status=label("",12,TEXT,true);pad(status,14,7);status.setBackground(box(0xd3292b30,18,0));
@@ -219,7 +226,7 @@ public final class MainActivity extends Panel implements ReceiverService.Ui,Phot
 
     void connectionPanel(){
         if(connection!=null)return;
-        connection=new Sheet("连接相机");
+        connection=new Sheet("FTP 接收");
         Sheet dialog=connection;
         LinearLayout box=dialog.body;
         dialog.note("让相机连上手机热点，或让两台设备加入同一 Wi-Fi。");
@@ -391,7 +398,7 @@ public final class MainActivity extends Panel implements ReceiverService.Ui,Phot
         d.show();
     }
     void clearRecent(){
-        if(ReceiverService.active){toast("请先停止接收");return;}
+        if(ReceiverService.active||direct.active()){toast("请先断开相机或停止接收");return;}
         main.removeCallbacks(scheduledPreview);pending=null;
         loadSeq++;renderSeq++;thumbSeq++;historySeq++;
         current=null;original=null;rendered=null;lastSeen=null;ReceiverService.last=null;
@@ -400,16 +407,25 @@ public final class MainActivity extends Panel implements ReceiverService.Ui,Phot
         icons.evictAll();plane.show(null,null,amount);empty.setVisibility(View.VISIBLE);
         fillLookBar();fillHistory();refreshState();responsive();
     }
+    void onDirectPhoto(File file){
+        main.removeCallbacks(scheduledPreview);pending=null;
+        main.removeCallbacks(scheduledHistory);fillHistory();
+        if(automatic)showFile(file);
+        refreshState();
+    }
     void refreshState(){
         boolean on=ReceiverService.active, linked=ReceiverService.clients>0;
         int count=ReceiverService.received.get();
         String active=linked?"相机已连":"等待相机";
-        String button=on?"●  "+active:"连接相机";
-        connect.setText(button);connect.setContentDescription(button);
+        boolean live=direct.active();
+        String directLabel=live?(direct.ready()?"直连 "+direct.count:"连接中"):"相机直连";
+        directButton.setText(directLabel);directButton.setContentDescription(directLabel);
+        directButton.setTextColor(direct.ready()?OK:ACCENT);
+        connect.setText(on?"● FTP":"FTP");connect.setContentDescription(on?"FTP "+active:"FTP 接收");
         connect.setTextColor(on?OK:TEXT);
         connect.setBackground(box(on?0xff1c342d:SOFT,20,0));
-        connectionMini.setText(on?"收到 "+count+" 张":"");
-        emptyConnect.setText(on?"查看连接":"连接相机");
+        connectionMini.setText(on&&!live?"收到 "+count+" 张":"");
+        emptyConnect.setText(on?"查看 FTP":"FTP 收图");
         follow.setText(automatic?"●  跟随最新":"回到最新");
         follow.setTextColor(automatic?OK:ACCENT);
         follow.setContentDescription(follow.getText());
@@ -417,7 +433,7 @@ public final class MainActivity extends Panel implements ReceiverService.Ui,Phot
         save.setEnabled(canSave);save.setAlpha(canSave?1f:.45f);
         String state=waiting?"正在载入…":busy?"正在调色…":pending!=null?"已收到 "+count+" 张":!ReceiverService.error.isEmpty()&&on?ReceiverService.error:"";
         status.setText(state);status.setVisibility(state.isEmpty()?View.GONE:View.VISIBLE);
-        if(on)getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        if(on||live)getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         else getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         if(connection!=null){
             serviceButton.setText(on?"停止接收":"开始接收");serviceButton.setContentDescription(serviceButton.getText());
