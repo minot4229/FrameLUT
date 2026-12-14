@@ -17,10 +17,10 @@ public final class PhotoFtp implements Closeable {
     }
     public static final int PORT=2121;
     public static final long LIMIT=64L*1024*1024;
-    private final String password;
+    private byte[] password;
     private byte[] pin;
-    private int pinFailures;
-    private long pinPausedUntil;
+    private int loginFailures;
+    private long loginPausedUntil;
     private final File dir;
     private final Listener listener;
     private final Set<Closeable> sockets = ConcurrentHashMap.newKeySet();
@@ -35,7 +35,7 @@ public final class PhotoFtp implements Closeable {
     }
     PhotoFtp(File dir,int port,String password,Listener listener,InetAddress bind)throws IOException {
         this.listener=listener;
-        this.password=password;
+        setPassword(password);
         this.dir=dir;
         if(!dir.isDirectory()&&!dir.mkdirs())throw new IOException("存储不可用");
         server=new ServerSocket();
@@ -45,27 +45,36 @@ public final class PhotoFtp implements Closeable {
         }catch(IOException e){server.close();throw e;}
     }
     public int port(){return server.getLocalPort();}
-    /** The optional camera PIN supplements the original password for new sessions. */
+    static boolean validPassword(String value){
+        return value!=null&&!value.trim().isEmpty()&&value.matches("[ -~]{1,64}");
+    }
+    public synchronized void setPassword(String value){
+        if(!validPassword(value))throw new IllegalArgumentException("请输入 1 至 64 位英文、数字或半角符号，不能全为空格");
+        password=value.getBytes(StandardCharsets.US_ASCII);
+        loginFailures=0;
+        loginPausedUntil=0;
+    }
+    /** The optional camera PIN supplements the main password for new sessions. */
     public synchronized void setPin(String value){
         if(value==null||(!value.isEmpty()&&!value.matches("[0-9]{6,12}")))
             throw new IllegalArgumentException("请输入 6 至 12 位数字");
         pin=value.isEmpty()?null:value.getBytes(StandardCharsets.UTF_8);
-        pinFailures=0;
-        pinPausedUntil=0;
+        loginFailures=0;
+        loginPausedUntil=0;
+    }
+    private synchronized boolean paused(){
+        return loginPausedUntil!=0&&System.nanoTime()-loginPausedUntil<0;
     }
     private synchronized boolean acceptsPassword(String candidate){
+        if(paused())return false;
         byte[] bytes=candidate.getBytes(StandardCharsets.UTF_8);
-        if(MessageDigest.isEqual(bytes,password.getBytes(StandardCharsets.UTF_8)))return true;
-        if(pin==null)return false;
-        long now=System.nanoTime();
-        if(pinPausedUntil!=0&&now-pinPausedUntil<0)return false;
-        if(MessageDigest.isEqual(bytes,pin)){
-            pinFailures=0;
+        if(MessageDigest.isEqual(bytes,password)||(pin!=null&&MessageDigest.isEqual(bytes,pin))){
+            loginFailures=0;
             return true;
         }
-        if(++pinFailures>=5){
-            pinPausedUntil=now+TimeUnit.SECONDS.toNanos(30);
-            pinFailures=0;
+        if(++loginFailures>=5){
+            loginPausedUntil=System.nanoTime()+TimeUnit.SECONDS.toNanos(30);
+            loginFailures=0;
         }
         return false;
     }
@@ -142,7 +151,7 @@ public final class PhotoFtp implements Closeable {
                         if(logged){reply(out,"503 Already logged in");continue;}
                         if(!known || !acceptsPassword(arg)){
                             reply(out,"530 Login incorrect");
-                            listener.problem("登录未成功，请检查 FTP 用户和密码");
+                            listener.problem(paused()?"登录未成功，多次输错后需等 30 秒再试":"登录未成功，请检查 FTP 用户和密码");
                             if(++failures>=3)return;
                             continue;
                         }

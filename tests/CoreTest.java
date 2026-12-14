@@ -27,7 +27,7 @@ public class CoreTest {
         }
         System.out.println("PASS: 3D LUT interpolation, domain, malformed files");
     }
-    // A fresh connection ensures a prior authenticated session cannot mask a PIN change.
+    // A fresh connection ensures a prior authenticated session cannot mask a credential change.
     static void expectLogin(PhotoFtp receiver,String password,int expectedCode)throws Exception{
         try(Socket socket=new Socket("127.0.0.1",receiver.port())){
             socket.setSoTimeout(5000);
@@ -64,6 +64,45 @@ public class CoreTest {
         expectLogin(receiver,original,230);
         System.out.println("PASS: optional PIN validation, enable, rotate, disable and original password");
     }
+    static void testPassword(PhotoFtp receiver,String original)throws Exception{
+        String digit="7",symbols=" A!@# 12~ ",pin="000042";
+        char[] chars=new char[64];
+        Arrays.fill(chars,'Z');
+        String longest=new String(chars);
+        try{
+            receiver.setPassword(digit);
+            expectLogin(receiver,original,530);
+            expectLogin(receiver,digit,230);
+
+            receiver.setPin(pin);
+            expectLogin(receiver,digit,230);
+            receiver.setPassword(symbols);
+            expectLogin(receiver,digit,530);
+            expectLogin(receiver,pin,230);
+            expectLogin(receiver,symbols.trim(),530);
+            expectLogin(receiver,symbols,230);
+
+            receiver.setPassword(longest);
+            expectLogin(receiver,symbols,530);
+            expectLogin(receiver,pin,230);
+            receiver.setPin("");
+            expectLogin(receiver,pin,530);
+            expectLogin(receiver,longest,230);
+            for(String invalid:new String[]{null,"","   ",longest+"X","a\tb","a\rb","a\nb","a\u007fb","caf\u00e9"}){
+                try{
+                    receiver.setPassword(invalid);
+                    throw new AssertionError("invalid primary password accepted");
+                }catch(IllegalArgumentException expected){}
+                expectLogin(receiver,longest,230);
+            }
+        }finally{
+            receiver.setPin("");
+            receiver.setPassword(original);
+        }
+        expectLogin(receiver,longest,530);
+        expectLogin(receiver,original,230);
+        System.out.println("PASS: primary password rotation, printable ASCII boundaries, PIN independence and restoration");
+    }
     static void testServer()throws Exception{
         File dir=Files.createTempDirectory("framelut-test-").toFile();
         AtomicInteger count=new AtomicInteger();
@@ -80,6 +119,7 @@ public class CoreTest {
         try(PhotoFtp receiver=new PhotoFtp(dir,0,password,events,InetAddress.getByName("127.0.0.1"))){
             receiver.start();
             testPin(receiver,password);
+            testPassword(receiver,password);
             try(Socket ctrl=new Socket("127.0.0.1",receiver.port())){
                 ctrl.setSoTimeout(5000);
                 BufferedReader read=new BufferedReader(new InputStreamReader(ctrl.getInputStream(),"UTF-8"));

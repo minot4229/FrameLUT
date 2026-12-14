@@ -242,16 +242,27 @@ public final class MainActivity extends Panel implements ReceiverService.Ui,Phot
         detail(card,"端口","2121");
         detail(card,"用户","sony");
         showSecret=false;
-        password=detail(card,"原密码","点击显示");
-        password.setTextColor(ACCENT);
+        LinearLayout passRow=add(card,group(false),MATCH,46,0);
+        add(passRow,label("FTP 密码",13,MUTED,false),70,MATCH,0);
+        password=add(passRow,label("点击显示",14,ACCENT,true),0,MATCH,1);
+        password.setGravity(Gravity.CENTER_VERTICAL|Gravity.END);
+        ellipsis(password);
+        gap(passRow,10);
+        add(passRow,pill("修改密码",BG,ACCENT,this::editPassword),WRAP,36,0);
         action(password,"显示或隐藏相机连接密码",()->{
             showSecret=!showSecret;
             password.setText(showSecret?ReceiverService.secret(this):"点击显示");
+            password.setSingleLine(!showSecret);
+            password.setEllipsize(showSecret?null:android.text.TextUtils.TruncateAt.END);
+            passRow.getLayoutParams().height=showSecret?WRAP:dp(46);
+            passRow.setMinimumHeight(dp(46));
+            password.setMaxLines(showSecret?16:1);
+            password.requestLayout();
         });
         gap(card,3);
         pinAction=add(card,pill("",ACCENT,SOFT,this::editPin),MATCH,40,0);
         refreshPinButton();
-        dialog.note("数字密码可选，原密码始终有效。FTP 明文传输，仅在可信网络开启。");
+        dialog.note("相机使用 FTP 密码或已启用的备用数字密码。FTP 明文传输，仅在可信网络开启。");
         gap(box,5);
         burstToggle=add(box,pill("",TEXT,SOFT,()->{
             burst=!burst;prefs.edit().putBoolean("burst",burst).apply();refreshState();
@@ -265,19 +276,61 @@ public final class MainActivity extends Panel implements ReceiverService.Ui,Phot
         dialog.dismissAction=()->{main.removeCallbacks(updateHost);connection=null;};
         dialog.show();refreshState();main.postDelayed(updateHost,3500);
     }
+    void editPassword(){
+        if(showSecret)password.performClick();
+        LinearLayout body=group(true);
+        body.setPadding(dp(22),dp(10),dp(22),dp(4));
+        TextView hint=add(body,label("可自填 1 至 64 位数字、英文字母或半角符号。相机用户名仍为 sony。",14,MUTED,false),MATCH,WRAP,0);
+        hint.setLineSpacing(dp(3),1);
+        EditText entry=add(body,new EditText(this),MATCH,54,0);
+        entry.setHint("输入新的 FTP 密码");
+        entry.setSingleLine(true);
+        entry.setTextColor(TEXT);entry.setTextSize(18);
+        entry.setSaveEnabled(false);
+        entry.setInputType(android.text.InputType.TYPE_CLASS_TEXT|android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        entry.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
+        CheckBox visible=add(body,new CheckBox(this),MATCH,42,0);
+        visible.setText("显示输入的密码");
+        visible.setOnCheckedChangeListener((button,on)->{
+            int pos=entry.getSelectionStart();
+            entry.setTransformationMethod(on?null:android.text.method.PasswordTransformationMethod.getInstance());
+            entry.setSelection(Math.max(0,Math.min(pos,entry.length())));
+        });
+        CheckBox disablePin=add(body,new CheckBox(this),MATCH,42,0);
+        disablePin.setText("同时停用备用数字密码");
+        disablePin.setChecked(true);
+        if(prefs.getString(ReceiverService.PIN,"").isEmpty())disablePin.setVisibility(View.GONE);
+        add(body,label("保存后，下次登录使用新密码。请同步更新相机的用户信息设置。建议用专用密码，不要复用手机解锁码。",12,MUTED,false),MATCH,WRAP,0);
+        AlertDialog dialog=new AlertDialog.Builder(this).setTitle("修改 FTP 密码")
+            .setView(body).setNegativeButton("取消",null).setPositiveButton("保存",null).create();
+        dialog.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE|WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
+        entry.requestFocus();
+        dialog.show();
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
+            String value=entry.getText().toString();
+            if(!PhotoFtp.validPassword(value)){
+                entry.setError("请输入 1 至 64 位数字、英文字母或半角符号，不能全为空格");
+                return;
+            }
+            SharedPreferences.Editor edit=prefs.edit().putString(ReceiverService.PASSWORD,value);
+            if(disablePin.isChecked())edit.remove(ReceiverService.PIN);
+            edit.apply();
+            refreshPinButton();dialog.dismiss();
+            toast("已保存，请在相机上同步更新 FTP 密码");
+        });
+    }
     void refreshPinButton(){
         String label=prefs.getString(ReceiverService.PIN,"").isEmpty()
-                ?"设置数字密码":"数字密码已启用   ·   查看 / 修改";
+                ?"设置备用数字密码":"备用数字密码已启用   ·   查看 / 修改";
         pinAction.setText(label);
         pinAction.setContentDescription(label);
     }
     void editPin(){
-        showSecret=false;
-        password.setText("点击显示");
+        if(showSecret)password.performClick();
         String old=prefs.getString(ReceiverService.PIN,"");
         LinearLayout body=group(true);
         body.setPadding(dp(22),dp(10),dp(22),dp(4));
-        TextView hint=add(body,label("用下方数字或自填 6 至 12 位。相机用户仍填 sony，原密码仍可用。",14,MUTED,false),MATCH,WRAP,0);
+        TextView hint=add(body,label("用下方数字或自填 6 至 12 位。相机用户仍填 sony，FTP 主密码仍可用。",14,MUTED,false),MATCH,WRAP,0);
         hint.setLineSpacing(dp(3),1);
         gap(body,10);
         LinearLayout entry=add(body,group(false),MATCH,56,0);
@@ -294,13 +347,13 @@ public final class MainActivity extends Panel implements ReceiverService.Ui,Phot
             field.setText(ReceiverService.randomPin());field.setSelection(field.length());
         }),WRAP,36,0);
         gap(body,8);
-        add(body,label("保存后用于新的 FTP 登录。连续输错 5 次，数字密码会暂停 30 秒。",12,MUTED,false),MATCH,WRAP,0);
-        AlertDialog.Builder builder=new AlertDialog.Builder(this).setTitle("相机数字密码")
+        add(body,label("保存后用于新的 FTP 登录。连续输错 5 次，登录会暂停 30 秒。",12,MUTED,false),MATCH,WRAP,0);
+        AlertDialog.Builder builder=new AlertDialog.Builder(this).setTitle("备用数字密码")
             .setView(body).setNegativeButton("取消",null)
             .setPositiveButton(old.isEmpty()?"启用":"保存",null);
         if(!old.isEmpty())builder.setNeutralButton("停用",(d,w)->{
             prefs.edit().remove(ReceiverService.PIN).apply();
-            refreshPinButton();toast("新连接请使用原密码");
+            refreshPinButton();toast("新连接请使用 FTP 主密码");
         });
         AlertDialog dialog=builder.create();
         dialog.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_HIDDEN);
@@ -311,7 +364,7 @@ public final class MainActivity extends Panel implements ReceiverService.Ui,Phot
             prefs.edit().putString(ReceiverService.PIN,value).apply();
             refreshPinButton();
             dialog.dismiss();
-            toast("数字密码已启用，原密码仍有效");
+            toast("备用数字密码已启用，FTP 主密码仍有效");
         });
     }
     TextView detail(LinearLayout card,String key,String value){

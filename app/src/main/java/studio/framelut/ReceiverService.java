@@ -13,6 +13,7 @@ public final class ReceiverService extends Service implements PhotoFtp.Listener 
     static final String STOP="studio.framelut.STOP";
     static final String CHANNEL="inbox";
     static final String PIN="camera_pin";
+    static final String PASSWORD="password";
     static final AtomicInteger received=new AtomicInteger();
     static volatile boolean active;
     static volatile int clients;
@@ -22,22 +23,28 @@ public final class ReceiverService extends Service implements PhotoFtp.Listener 
     static volatile Ui screen;
     private final Handler main=new Handler(Looper.getMainLooper());
     private PhotoFtp ftp;
-    private final SharedPreferences.OnSharedPreferenceChangeListener pinChange=(prefs,key)->{
-        if(PIN.equals(key)&&ftp!=null)ftp.setPin(prefs.getString(PIN,""));
+    private final SharedPreferences.OnSharedPreferenceChangeListener credentialsChanged=(prefs,key)->{
+        if(ftp==null||(!PIN.equals(key)&&!PASSWORD.equals(key)))return;
+        synchronized(ftp){
+            ftp.setPassword(secret(this));
+            ftp.setPin(prefs.getString(PIN,""));
+        }
+        if(error.startsWith("登录未成功"))error="";
+        signal(null);
     };
     static String randomPin(){
         return String.format(Locale.ROOT,"%06d",100000+new SecureRandom().nextInt(900000));
     }
     static String secret(Context ctx){
         SharedPreferences p=ctx.getSharedPreferences("settings",MODE_PRIVATE);
-        String s=p.getString("password","");
+        String s=p.getString(PASSWORD,"");
         if(s.isEmpty()){
             SecureRandom rng=new SecureRandom();
             String chars="23456789abcdefghijkmnpqrstuvwxyz";
             StringBuilder key=new StringBuilder(10);
             for(int i=0;i<10;i++)key.append(chars.charAt(rng.nextInt(chars.length())));
             s=key.toString();
-            p.edit().putString("password",s).apply();
+            p.edit().putString(PASSWORD,s).apply();
         }
         return s;
     }
@@ -62,7 +69,7 @@ public final class ReceiverService extends Service implements PhotoFtp.Listener 
     }
     @Override public void onCreate(){
         super.onCreate();
-        getSharedPreferences("settings",MODE_PRIVATE).registerOnSharedPreferenceChangeListener(pinChange);
+        getSharedPreferences("settings",MODE_PRIVATE).registerOnSharedPreferenceChangeListener(credentialsChanged);
         NotificationManager manager=getSystemService(NotificationManager.class);
         manager.createNotificationChannel(new NotificationChannel(CHANNEL,"相机连接",NotificationManager.IMPORTANCE_LOW));
     }
@@ -94,7 +101,7 @@ public final class ReceiverService extends Service implements PhotoFtp.Listener 
     @Override public void onTimeout(int startId,int type){stopSelf();}
     @Override public void onDestroy(){
         active=false;
-        getSharedPreferences("settings",MODE_PRIVATE).unregisterOnSharedPreferenceChangeListener(pinChange);
+        getSharedPreferences("settings",MODE_PRIVATE).unregisterOnSharedPreferenceChangeListener(credentialsChanged);
         if(ftp!=null){ftp.close();ftp=null;}
         clients=0;
         signal(null);
