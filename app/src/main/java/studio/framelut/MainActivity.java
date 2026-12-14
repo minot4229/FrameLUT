@@ -3,12 +3,14 @@ package studio.framelut;
 import android.Manifest;
 import android.app.*;
 import android.content.*;
+import android.content.pm.ActivityInfo;
 import android.content.pm.PackageManager;
 import android.content.res.ColorStateList;
 import android.content.res.Configuration;
 import android.database.Cursor;
 import android.graphics.*;
 import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.InsetDrawable;
 import android.net.Uri;
 import android.os.*;
 import android.provider.*;
@@ -32,10 +34,12 @@ public final class MainActivity extends Panel implements ReceiverService.Ui,Phot
     final Map<String,ImageView> recentViews=new LinkedHashMap<>();
     final android.util.LruCache<String,Bitmap> icons=new android.util.LruCache<>(50);
     SharedPreferences prefs;
-    LinearLayout root,header,meta,recent,lookRow,controls,editing,empty;
+    LinearLayout root,header,body,meta,recent,lookRow,controls,editing,empty;
+    ScrollView toolsPane;
+    View emptyMark;
     HorizontalScrollView timeline,scroller;
     TextView connect,connectionMini,filename,follow,status,strengthValue,editName,save,emptyConnect;
-    TextView directButton;
+    TextView directButton,rotate;
     DirectController direct;
     FrameLayout viewBox;
     PhotoView plane;
@@ -124,12 +128,13 @@ public final class MainActivity extends Panel implements ReceiverService.Ui,Phot
         directButton=add(header,pill("相机直连",ACCENT,SOFT,direct::open),WRAP,36,0);
         gap(header,6);
         connect=add(header,pill("FTP",TEXT,SOFT,this::connectionPanel),WRAP,36,0);
-        viewBox=add(root,new FrameLayout(this),MATCH,0,1);
+        body=add(root,group(true),MATCH,0,1);
+        viewBox=add(body,new FrameLayout(this),MATCH,0,1);
         plane=new PhotoView(this,this);
         viewBox.addView(plane,new FrameLayout.LayoutParams(MATCH,MATCH));
         empty=group(true);empty.setGravity(Gravity.CENTER);
         viewBox.addView(empty,new FrameLayout.LayoutParams(MATCH,MATCH));
-        add(empty,new Aperture(this),128,96,0);
+        emptyMark=add(empty,new Aperture(this),128,96,0);
         gap(empty,11);
         add(empty,label("开始看片",22,TEXT,true),WRAP,34,0);
         add(empty,label("从相机接收，或打开手机里的照片",13,MUTED,false),WRAP,29,0);
@@ -141,7 +146,27 @@ public final class MainActivity extends Panel implements ReceiverService.Ui,Phot
         FrameLayout.LayoutParams sp=new FrameLayout.LayoutParams(WRAP,WRAP,Gravity.CENTER_HORIZONTAL|Gravity.BOTTOM);
         sp.bottomMargin=dp(12);viewBox.addView(status,sp);status.setVisibility(View.GONE);
 
-        meta=add(root,group(false),MATCH,38,0);pad(meta,15,0);
+        rotate=pill("横屏",TEXT,SOFT,this::toggleOrientation);
+        rotate.setCompoundDrawablesRelativeWithIntrinsicBounds(R.drawable.rotate,0,0,0);
+        rotate.setCompoundDrawablePadding(dp(5));
+        GradientDrawable chip=box(0xe11b1e22,18,0);
+        chip.setStroke(dp(1),0x35ffffff);
+        rotate.setBackground(new InsetDrawable(chip,0,dp(6),0,dp(6)));
+        pad(rotate,12,0);
+        rotate.setOnLongClickListener(v->{
+            setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED);
+            toast("已恢复跟随系统方向");
+            return true;
+        });
+        FrameLayout.LayoutParams corner=new FrameLayout.LayoutParams(WRAP,dp(48),Gravity.TOP|Gravity.END);
+        corner.topMargin=dp(6);corner.setMarginEnd(dp(12));
+        viewBox.addView(rotate,corner);
+
+        toolsPane=add(body,new ScrollView(this),MATCH,WRAP,0);
+        toolsPane.setVerticalScrollBarEnabled(false);
+        LinearLayout tools=group(true);
+        toolsPane.addView(tools,new ScrollView.LayoutParams(MATCH,WRAP));
+        meta=add(tools,group(false),MATCH,38,0);pad(meta,15,0);
         filename=add(meta,label("尚无照片",12,MUTED,false),0,MATCH,1);ellipsis(filename);
         follow=add(meta,pill("跟随最新",OK,0x00000000,()->{
             automatic=!automatic;
@@ -151,10 +176,10 @@ public final class MainActivity extends Panel implements ReceiverService.Ui,Phot
             }else{main.removeCallbacks(scheduledPreview);pending=null;}
             refreshState();
         }),WRAP,34,0);
-        timeline=add(root,new HorizontalScrollView(this),MATCH,58,0);
+        timeline=add(tools,new HorizontalScrollView(this),MATCH,58,0);
         timeline.setHorizontalScrollBarEnabled(false);
         recent=group(false);pad(recent,14,2);timeline.addView(recent);
-        editing=add(root,group(true),MATCH,WRAP,0);editing.setBackgroundColor(PANEL);
+        editing=add(tools,group(true),MATCH,WRAP,0);editing.setBackgroundColor(PANEL);
         LinearLayout title=add(editing,group(false),MATCH,42,0);pad(title,15,0);
         editName=add(title,label("原图",15,TEXT,true),0,MATCH,1);ellipsis(editName);
         add(title,pill("＋ 导入 LUT",ACCENT,Color.TRANSPARENT,()->pick(PICK_LUT)),WRAP,38,0);
@@ -205,15 +230,34 @@ public final class MainActivity extends Panel implements ReceiverService.Ui,Phot
             canvas.restore();
         }
     }
+    boolean landscape(){return getResources().getConfiguration().orientation==Configuration.ORIENTATION_LANDSCAPE;}
+    void toggleOrientation(){
+        setRequestedOrientation(landscape()?ActivityInfo.SCREEN_ORIENTATION_PORTRAIT:
+                ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE);
+    }
     @Override public void onConfigurationChanged(Configuration config){
         super.onConfigurationChanged(config);
-        if(config.orientation==Configuration.ORIENTATION_LANDSCAPE&&original!=null)immersed=true;
-        if(config.orientation==Configuration.ORIENTATION_PORTRAIT)immersed=false;
+        boolean wasLandscape=body.getOrientation()==LinearLayout.HORIZONTAL;
+        if(wasLandscape!=landscape())immersed=landscape()&&original!=null;
         responsive();
     }
     void responsive(){
-        boolean landscape=getResources().getConfiguration().orientation==Configuration.ORIENTATION_LANDSCAPE;
+        boolean landscape=landscape();
+        String target=landscape?"竖屏":"横屏";
+        rotate.setText(target);
+        rotate.setContentDescription("切换到"+target+"，长按跟随系统");
+        // Change the weights in place so a rotation keeps the camera session and the preview.
+        int orientation=landscape?LinearLayout.HORIZONTAL:LinearLayout.VERTICAL;
+        int side=dp(Math.min(348,getResources().getConfiguration().screenWidthDp*0.46f));
+        if(body.getOrientation()!=orientation||(landscape&&toolsPane.getLayoutParams().width!=side)){
+            body.setOrientation(orientation);
+            viewBox.setLayoutParams(new LinearLayout.LayoutParams(landscape?0:MATCH,landscape?MATCH:0,1));
+            toolsPane.setLayoutParams(new LinearLayout.LayoutParams(landscape?side:MATCH,landscape?MATCH:WRAP));
+            toolsPane.scrollTo(0,0);
+        }
+        emptyMark.setVisibility(landscape?View.GONE:View.VISIBLE);
         header.setVisibility(immersed?View.GONE:View.VISIBLE);
+        toolsPane.setVisibility(immersed||(landscape&&current==null)?View.GONE:View.VISIBLE);
         meta.setVisibility(immersed||current==null?View.GONE:View.VISIBLE);
         timeline.setVisibility(immersed||landscape||recent.getChildCount()<2?View.GONE:View.VISIBLE);
         editing.setVisibility(immersed||(landscape&&current==null)?View.GONE:View.VISIBLE);
@@ -384,6 +428,7 @@ public final class MainActivity extends Panel implements ReceiverService.Ui,Phot
     }
     void guide(){
         Sheet d=new Sheet("看片操作");
+        d.note("点预览右上角的「横屏」或「竖屏」切换方向，长按恢复跟随系统。横屏轻点照片可展开或收起右侧调色栏。");
         d.note("轻点照片进入全屏，再点一次返回。双击或双指缩放，放大后可拖动。");
         d.note("左右滑动照片切换 LUT，长按看原图。选中的 LUT 和强度会沿用到下一张。长按自定义 LUT 可移除。");
         d.note("点胶片条看旧照片时暂停跟随，点“回到最新”恢复。连拍收图按到达顺序显示。");
@@ -507,6 +552,7 @@ public final class MainActivity extends Panel implements ReceiverService.Ui,Phot
                 int[] dim=PhotoStore.dimensions(file);
                 post(()->{
                     if(ticket!=loadSeq)return;
+                      if(original==null&&landscape())immersed=true;
                     waiting=false;current=file;original=bit;rendered=null;
                     plane.show(bit,null,amount);empty.setVisibility(View.GONE);
                     filename.setText(PhotoStore.label(file)+"   ·   "+dim[0]+" × "+dim[1]);

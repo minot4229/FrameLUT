@@ -65,6 +65,14 @@ final class PhotoView extends View {
         source=src;graded=processed;amount=strength;invalidate();
     }
     void amount(int value){amount=value;invalidate();}
+    @Override protected void onSizeChanged(int w,int h,int oldW,int oldH){
+        super.onSizeChanged(w,h,oldW,oldH);
+        if(source==null||zoom<=1||Math.min(Math.min(w,h),Math.min(oldW,oldH))<=0)return;
+        // Keep the same point of the image in the center when the preview changes shape.
+        float before=Math.min((float)oldW/source.getWidth(),(float)oldH/source.getHeight());
+        float after=Math.min((float)w/source.getWidth(),(float)h/source.getHeight());
+        panX*=after/before;panY*=after/before;
+    }
     @Override protected void onDraw(Canvas c){
         super.onDraw(c);
         if(source==null)return;
