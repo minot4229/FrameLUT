@@ -34,7 +34,8 @@ public final class MainActivity extends Panel implements ReceiverService.Ui,Phot
     final Map<String,ImageView> recentViews=new LinkedHashMap<>();
     final android.util.LruCache<String,Bitmap> icons=new android.util.LruCache<>(50);
     SharedPreferences prefs;
-    LinearLayout root,header,body,meta,recent,lookRow,controls,editing,empty;
+    LinearLayout root,header,body,meta,recent,lookRow,controls,editing,empty,mix;
+    LandscapeOverlay overlay;
     ScrollView toolsPane;
     View emptyMark;
     HorizontalScrollView timeline,scroller;
@@ -186,7 +187,7 @@ public final class MainActivity extends Panel implements ReceiverService.Ui,Phot
         scroller=add(editing,new HorizontalScrollView(this),MATCH,81,0);
         scroller.setHorizontalScrollBarEnabled(false);
         lookRow=group(false);pad(lookRow,12,0);scroller.addView(lookRow);
-        LinearLayout mix=add(editing,group(false),MATCH,42,0);pad(mix,17,0);
+        mix=add(editing,group(false),MATCH,42,0);pad(mix,17,0);
         add(mix,label("强度",13,TEXT,false),WRAP,MATCH,0);
         slider=add(mix,new SeekBar(this),0,MATCH,1);
         slider.setMax(100);slider.setProgress(amount);slider.setProgressTintList(ColorStateList.valueOf(ACCENT));
@@ -208,6 +209,7 @@ public final class MainActivity extends Panel implements ReceiverService.Ui,Phot
         add(controls,pill("使用说明",TEXT,SOFT,this::guide),0,42,1);
         gap(controls,9);
         save=add(controls,pill("保存预览",BG,ACCENT,this::export),0,42,1.1f);
+        overlay=new LandscapeOverlay(this);
         setContentView(root);
         responsive();
     }
@@ -237,34 +239,36 @@ public final class MainActivity extends Panel implements ReceiverService.Ui,Phot
     }
     @Override public void onConfigurationChanged(Configuration config){
         super.onConfigurationChanged(config);
-        boolean wasLandscape=body.getOrientation()==LinearLayout.HORIZONTAL;
-        if(wasLandscape!=landscape())immersed=landscape()&&original!=null;
+        if(overlay.active!=landscape())immersed=false;
         responsive();
     }
     void responsive(){
         boolean landscape=landscape();
+        boolean wide=landscape&&current!=null;
         String target=landscape?"竖屏":"横屏";
         rotate.setText(target);
         rotate.setContentDescription("切换到"+target+"，长按跟随系统");
-        // Change the weights in place so a rotation keeps the camera session and the preview.
-        int orientation=landscape?LinearLayout.HORIZONTAL:LinearLayout.VERTICAL;
-        int side=dp(Math.min(348,getResources().getConfiguration().screenWidthDp*0.46f));
-        if(body.getOrientation()!=orientation||(landscape&&toolsPane.getLayoutParams().width!=side)){
-            body.setOrientation(orientation);
-            viewBox.setLayoutParams(new LinearLayout.LayoutParams(landscape?0:MATCH,landscape?MATCH:0,1));
-            toolsPane.setLayoutParams(new LinearLayout.LayoutParams(landscape?side:MATCH,landscape?MATCH:WRAP));
-            toolsPane.scrollTo(0,0);
-        }
+        overlay.attach(wide);
         emptyMark.setVisibility(landscape?View.GONE:View.VISIBLE);
-        header.setVisibility(immersed?View.GONE:View.VISIBLE);
-        toolsPane.setVisibility(immersed||(landscape&&current==null)?View.GONE:View.VISIBLE);
+        header.setVisibility(immersed||wide?View.GONE:View.VISIBLE);
+        toolsPane.setVisibility(immersed||landscape?View.GONE:View.VISIBLE);
         meta.setVisibility(immersed||current==null?View.GONE:View.VISIBLE);
-        timeline.setVisibility(immersed||landscape||recent.getChildCount()<2?View.GONE:View.VISIBLE);
-        editing.setVisibility(immersed||(landscape&&current==null)?View.GONE:View.VISIBLE);
-        if(immersed)getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_FULLSCREEN|View.SYSTEM_UI_FLAG_HIDE_NAVIGATION|View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY);
+        timeline.setVisibility(immersed||landscape||recentViews.size()<2?View.GONE:View.VISIBLE);
+        if(immersed||wide)getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_FULLSCREEN|View.SYSTEM_UI_FLAG_HIDE_NAVIGATION|View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY);
         else getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_VISIBLE);
     }
-    @Override public void immersive(){immersed=!immersed;responsive();}
+    @Override public void immersive(){
+        immersed=!immersed;
+        if(overlay.active)overlay.setVisible(!immersed,true);else responsive();
+    }
+    @Override public boolean slideControls(float distance,boolean release){
+        if(!overlay.active)return false;
+        if(release){
+            if(distance>=dp(19))immersed=!immersed;
+            overlay.setVisible(!immersed,true);
+        }else overlay.drag(distance);
+        return true;
+    }
     @Override public void onBackPressed(){if(immersed)immersive();else super.onBackPressed();}
 
 
@@ -428,7 +432,7 @@ public final class MainActivity extends Panel implements ReceiverService.Ui,Phot
     }
     void guide(){
         Sheet d=new Sheet("看片操作");
-        d.note("点预览右上角的「横屏」或「竖屏」切换方向，长按恢复跟随系统。横屏轻点照片可展开或收起右侧调色栏。");
+          d.note("点预览右上角的「横屏」或「竖屏」切换方向，长按恢复跟随系统。横屏时左侧选照片，底部选 LUT、调强度。上下轻扫画面或轻点可隐藏、唤回工具。");
         d.note("轻点照片进入全屏，再点一次返回。双击或双指缩放，放大后可拖动。");
         d.note("左右滑动照片切换 LUT，长按看原图。选中的 LUT 和强度会沿用到下一张。长按自定义 LUT 可移除。");
         d.note("点胶片条看旧照片时暂停跟随，点“回到最新”恢复。连拍收图按到达顺序显示。");
@@ -476,6 +480,7 @@ public final class MainActivity extends Panel implements ReceiverService.Ui,Phot
         follow.setContentDescription(follow.getText());
         boolean canSave=original!=null&&!waiting&&!busy&&rendered!=null;
         save.setEnabled(canSave);save.setAlpha(canSave?1f:.45f);
+        overlay.updateActions();
         String state=waiting?"正在载入…":busy?"正在调色…":pending!=null?"已收到 "+count+" 张":!ReceiverService.error.isEmpty()&&on?ReceiverService.error:"";
         status.setText(state);status.setVisibility(state.isEmpty()?View.GONE:View.VISIBLE);
         if(on||live)getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
@@ -515,12 +520,12 @@ public final class MainActivity extends Panel implements ReceiverService.Ui,Phot
             FrameLayout frame=add(recent,new FrameLayout(this),54,54,0);pad(frame,3,3);
             ImageView image=icon();frame.addView(image,new FrameLayout.LayoutParams(MATCH,MATCH));
             frame.setBackground(box(0,10,f.equals(current)?ACCENT:0));
+            frame.setSelected(f.equals(current));
             recentViews.put(f.getName(),image);
             action(frame,"查看 "+PhotoStore.label(f),()->{
                 automatic=false;main.removeCallbacks(scheduledPreview);pending=null;
                 showFile(f);refreshState();
             });
-            gap(recent,6);
             String key=f.getName();
             Bitmap prior=icons.get(key);
             if(prior!=null)image.setImageBitmap(prior);
@@ -533,13 +538,17 @@ public final class MainActivity extends Panel implements ReceiverService.Ui,Phot
                 }catch(Exception ignored){}
             });
         }
-        if(automatic)timeline.post(()->timeline.scrollTo(0,0));
+        overlay.layoutHistory();
         responsive();
     }
     void markHistory(){
-        for(Map.Entry<String,ImageView> e:recentViews.entrySet())
-            ((View)e.getValue().getParent()).setBackground(box(0,10,current!=null&&e.getKey().equals(current.getName())?ACCENT:0));
-        if(automatic)timeline.scrollTo(0,0);
+        for(Map.Entry<String,ImageView> e:recentViews.entrySet()){
+            View frame=(View)e.getValue().getParent();
+            boolean selected=current!=null&&e.getKey().equals(current.getName());
+            frame.setBackground(box(0,10,selected?ACCENT:0));
+            frame.setSelected(selected);
+        }
+        overlay.revealSelection();
     }
     void showFile(File file){
         if(file==null)return;
@@ -552,7 +561,6 @@ public final class MainActivity extends Panel implements ReceiverService.Ui,Phot
                 int[] dim=PhotoStore.dimensions(file);
                 post(()->{
                     if(ticket!=loadSeq)return;
-                      if(original==null&&landscape())immersed=true;
                     waiting=false;current=file;original=bit;rendered=null;
                     plane.show(bit,null,amount);empty.setVisibility(View.GONE);
                     filename.setText(PhotoStore.label(file)+"   ·   "+dim[0]+" × "+dim[1]);
@@ -587,7 +595,7 @@ public final class MainActivity extends Panel implements ReceiverService.Ui,Phot
             });
             gap(lookRow,6);
         }
-        markLooks();updateLookIcons();
+        overlay.layoutLooks();markLooks();updateLookIcons();
     }
     Bitmap sample(Look l){
         int w=120,h=92;
