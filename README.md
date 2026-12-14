@@ -42,6 +42,8 @@
 
 应用使用 Android 的 [fullSensor 方向模式](https://developer.android.com/guide/topics/manifest/activity-element#screen)，不改系统自动旋转设置，不影响其他应用。新照片按自身方向解码并等比显示，收图不会切换界面方向、唤回隐藏的工具或修改相机原片。每张新照片从完整画面开始预览。
 
+0.3.3 的预览窗口在横竖屏下都隐藏系统状态栏，并请求 Android 使用 [JUMPCUT](https://developer.android.com/reference/android/view/WindowManager.LayoutParams#ROTATION_ANIMATION_JUMPCUT) 直接换向。系统判断手机姿态的时间独立于画面切换，弹窗覆盖时仍可能出现系统转屏动画。横屏工具层的完整过渡设为 115 毫秒，轻扫松手后按剩余距离缩短。不修改手机的全局动画倍率。
+
 ## Sony α7 V / A7M5 外拍直连（0.2.1）
 
 **先把相机「网络 → 连接/遥控拍摄 → 遥控拍摄设置 → 静态影像保存目的地」设为「仅拍摄装置」。** 使用 JPEG 或 RAW & JPEG，确认存储卡能正常写入，记下 JPEG 所在卡槽。参见索尼的[遥控拍摄设置](https://helpguide.sony.net/ilc/2540/v1/zh-cn/contents/201h_remote_shoot_setting.html)。
@@ -141,6 +143,7 @@
 | 0.3.1 图标及列表 | 竖屏照片库一排三张，横屏 LUT 库一排四个内置预设。两库分别切换列表，关闭再打开均保留列表模式和排序，然后切回图标模式 |
 | 0.3.1 拍摄方向与预览 | 手机竖屏时相机横拍，直连计数从 0 到 1，手机保持竖屏。手机横屏隐藏工具后相机竖拍，计数从 2 到 4，预览仍为 2316 × 1080，工具保持隐藏 |
 | 0.3.2 传感器跟随 | 系统自动旋转关闭时，机主实测横竖转动可自动切换。点按可固定方向，长按恢复四向传感器模式，系统自动旋转仍为关闭 |
+| 0.3.3 快速切换 | 预览窗口报告 FULLSCREEN 和 JUMPCUT，横屏短滑 52 像素收起、55 像素唤回，预览维持 2316 × 1080。点按和长按后可回到传感器模式 |
 
 使用 `tests\TestCard.ps1` 和 `tests\TestCard.ps1 -Burst` 在 build/cards 下生成两组色卡。用 FTP 客户端按编号顺序上传，前一组用 EPSV，后一组用 PASV。合成测试通过 ADB 临时转发控制和被动数据端口。相机实拍阶段已撤销这些转发，直接使用局域网。验证只检查手机控件上的状态信息，仓库没有实拍照片、连接地址或密码。
 

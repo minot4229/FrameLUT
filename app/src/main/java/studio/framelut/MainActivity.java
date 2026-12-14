@@ -81,6 +81,12 @@ public final class MainActivity extends Panel implements ReceiverService.Ui,Phot
     }
     @Override protected void onCreate(Bundle state){
         super.onCreate(state);
+        // Both orientations must be fullscreen for Android's fast rotation path.
+        // Scope the request to the preview window, leaving system animation scales alone.
+        WindowManager.LayoutParams preview=getWindow().getAttributes();
+        preview.flags|=WindowManager.LayoutParams.FLAG_FULLSCREEN;
+        preview.rotationAnimation=WindowManager.LayoutParams.ROTATION_ANIMATION_JUMPCUT;
+        getWindow().setAttributes(preview);
         prefs=getSharedPreferences("settings",MODE_PRIVATE);
         // An absent preference was the old "follow system" setting. Use the device
         // sensors even if Android's auto-rotate switch is off. Keep manual choices.
@@ -288,7 +294,7 @@ public final class MainActivity extends Panel implements ReceiverService.Ui,Phot
     @Override public boolean slideControls(float distance,boolean release){
         if(!overlay.active)return false;
         if(release){
-            if(distance>=dp(19))immersed=!immersed;
+            if(distance>=dp(14))immersed=!immersed;
             overlay.setVisible(!immersed,true);
         }else overlay.drag(distance);
         return true;

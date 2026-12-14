@@ -200,7 +200,7 @@ final class LandscapeOverlay {
     }
     void drag(float distance){
         fade.cancel();
-        float progress=Math.min(1f,distance/a.dp(58));
+        float progress=Math.min(1f,distance/a.dp(38));
         drawFraction(a.immersed?progress:1f-progress);
     }
     void setVisible(boolean visible,boolean animate){
@@ -208,12 +208,13 @@ final class LandscapeOverlay {
         float target=visible?1f:0f;
         if(!animate||shown==target){drawFraction(target);return;}
         fade.setFloatValues(shown,target);
-        fade.setDuration(90+Math.round(Math.abs(target-shown)*125));
+        // Finish just the remaining travel after a finger drag.
+        fade.setDuration(Math.max(32,Math.round(Math.abs(target-shown)*115)));
         fade.start();
     }
     private void drawFraction(float fraction){
         shown=fraction;
-        layer.setVisibility(shown==0f?View.GONE:View.VISIBLE);
+        layer.setVisibility(shown==0f?(active?View.INVISIBLE:View.GONE):View.VISIBLE);
         layer.setAlpha(shown);
         float edge=1f-shown;
         rail.setTranslationX(-edge*a.dp(34));
