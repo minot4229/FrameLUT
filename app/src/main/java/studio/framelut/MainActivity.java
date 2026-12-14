@@ -24,6 +24,7 @@ import java.util.concurrent.*;
 
 public final class MainActivity extends Panel implements ReceiverService.Ui,PhotoView.Events {
     static final int PICK_LUT=45,PICK_PHOTO=46;
+    private static final String SCREEN_MODE="preview_orientation";
     final Handler main=new Handler(Looper.getMainLooper());
     final ExecutorService io=Executors.newSingleThreadExecutor();
     final ExecutorService colors=Executors.newSingleThreadExecutor();
@@ -81,6 +82,9 @@ public final class MainActivity extends Panel implements ReceiverService.Ui,Phot
     @Override protected void onCreate(Bundle state){
         super.onCreate(state);
         prefs=getSharedPreferences("settings",MODE_PRIVATE);
+        int orientation=prefs.getInt(SCREEN_MODE,ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED);
+        if(orientation==ActivityInfo.SCREEN_ORIENTATION_PORTRAIT||orientation==ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE)
+            setRequestedOrientation(orientation);
         dir=PhotoStore.folder(this);
         luts=new File(getFilesDir(),"looks");luts.mkdirs();
         restoreId=prefs.getString("look","plain");
@@ -161,6 +165,7 @@ public final class MainActivity extends Panel implements ReceiverService.Ui,Phot
         rotate.setBackground(new InsetDrawable(chip,0,dp(6),0,dp(6)));
         pad(rotate,12,0);
         rotate.setOnLongClickListener(v->{
+            prefs.edit().remove(SCREEN_MODE).apply();
             setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED);
             toast("已恢复跟随系统方向");
             return true;
@@ -243,28 +248,35 @@ public final class MainActivity extends Panel implements ReceiverService.Ui,Phot
     }
     boolean landscape(){return getResources().getConfiguration().orientation==Configuration.ORIENTATION_LANDSCAPE;}
     void toggleOrientation(){
-        setRequestedOrientation(landscape()?ActivityInfo.SCREEN_ORIENTATION_PORTRAIT:
-                ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE);
+        int orientation=landscape()?ActivityInfo.SCREEN_ORIENTATION_PORTRAIT:
+                ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE;
+        prefs.edit().putInt(SCREEN_MODE,orientation).apply();
+        setRequestedOrientation(orientation);
     }
     @Override public void onConfigurationChanged(Configuration config){
         super.onConfigurationChanged(config);
+        if(overlay==null)return;
         if(overlay.active!=landscape())immersed=false;
         responsive();
     }
     void responsive(){
-        boolean landscape=landscape();
-        boolean wide=landscape&&current!=null;
-        String target=landscape?"竖屏":"横屏";
+        boolean wide=landscape();
+        String target=wide?"竖屏":"横屏";
         rotate.setText(target);
         rotate.setContentDescription("切换到"+target+"，长按跟随系统");
         overlay.attach(wide);
-        emptyMark.setVisibility(landscape?View.GONE:View.VISIBLE);
+        emptyMark.setVisibility(wide?View.GONE:View.VISIBLE);
         header.setVisibility(immersed||wide?View.GONE:View.VISIBLE);
-        toolsPane.setVisibility(immersed||landscape?View.GONE:View.VISIBLE);
-        meta.setVisibility(immersed||current==null?View.GONE:View.VISIBLE);
-        timeline.setVisibility(immersed||landscape||recentViews.size()<2?View.GONE:View.VISIBLE);
+        toolsPane.setVisibility(immersed||wide?View.GONE:View.VISIBLE);
+        updateHistoryVisibility();
         if(immersed||wide)getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_FULLSCREEN|View.SYSTEM_UI_FLAG_HIDE_NAVIGATION|View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY);
         else getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_VISIBLE);
+    }
+    // Receiving a photo only updates content. It must not reconfigure the window,
+    // reattach controls or reveal an overlay the photographer has hidden.
+    void updateHistoryVisibility(){
+        meta.setVisibility(immersed||current==null?View.GONE:View.VISIBLE);
+        timeline.setVisibility(immersed||overlay.active||recentViews.size()<2?View.GONE:View.VISIBLE);
     }
     @Override public void immersive(){
         immersed=!immersed;
@@ -455,10 +467,10 @@ public final class MainActivity extends Panel implements ReceiverService.Ui,Phot
     }
     void guide(){
         Sheet d=new Sheet("看片操作");
-          d.note("点预览右上角的「横屏」或「竖屏」切换方向，长按恢复跟随系统。横屏时左侧选照片，底部选 LUT、调强度。上下轻扫画面或轻点可隐藏、唤回工具。");
+          d.note("点预览右上角的「横屏」或「竖屏」切换并记住方向，长按恢复跟随系统。横屏时左侧选照片，底部选 LUT、调强度。上下轻扫画面或轻点可隐藏、唤回工具。");
         d.note("轻点照片进入全屏，再点一次返回。双击或双指缩放，放大后可拖动。");
           d.note("左右滑动切换快捷栏里的 LUT，长按照片看原图。长按 LUT 打开 LUT 库，拖到底部快捷栏，点按栏位可移出。");
-          d.note("照片库和 LUT 库可独立选择分组、组内排序和收藏筛选。点条目的「⋯」可指定风格，照片库管理本机缓存的副本。");
+          d.note("两个库在「搜索」左边可切换图标和列表，分别记住视图、分组、组内排序和收藏筛选。点「⋯」可指定风格。");
         d.note("点胶片条看旧照片时暂停跟随，点“回到最新”恢复。连拍收图按到达顺序显示。");
         d.note("支持 2–65 阶 .cube。照片按 sRGB 预览，建议使用适合普通 JPEG 的 LUT。");
         d.note("本机仅缓存最近 48 张、最多 512 MB。清理缓存不会修改相机卡或系统相册。");
@@ -479,7 +491,7 @@ public final class MainActivity extends Panel implements ReceiverService.Ui,Phot
         for(File file:PhotoStore.history(dir))file.delete();
         icons.evictAll();plane.show(null,null,amount);empty.setVisibility(View.VISIBLE);
         swatches.clear();
-        fillLookBar();fillHistory();refreshState();responsive();
+        fillLookBar();fillHistory();refreshState();updateHistoryVisibility();
     }
     void onDirectPhoto(File file){
         LibraryData.received(this,file,"相机直连");
@@ -557,14 +569,14 @@ public final class MainActivity extends Panel implements ReceiverService.Ui,Phot
             else thumbs.execute(()->{
                 if(epoch!=historySeq||closed)return;
                 try{
-                    Bitmap bit=PhotoStore.load(f,150);
+                      Bitmap bit=PhotoStore.load(f,288);
                     icons.put(key,bit);
                     post(()->{if(epoch==historySeq)image.setImageBitmap(bit);});
                 }catch(Exception ignored){}
             });
         }
         overlay.layoutHistory();
-        responsive();
+        updateHistoryVisibility();
         dataChanged();
     }
     void markHistory(){
@@ -594,7 +606,7 @@ public final class MainActivity extends Panel implements ReceiverService.Ui,Phot
                     swatches.clear();
                     plane.show(bit,null,amount);empty.setVisibility(View.GONE);
                     filename.setText(PhotoStore.label(file)+"   ·   "+dim[0]+" × "+dim[1]);
-                    markHistory();responsive();renderCurrent();updateLookIcons();dataChanged();
+                    markHistory();updateHistoryVisibility();renderCurrent();updateLookIcons();dataChanged();
                 });
             }catch(Exception|OutOfMemoryError problem){
                 post(()->{if(ticket==loadSeq){waiting=false;busy=false;toast("照片已过期或无法解码");refreshState();}});
@@ -642,9 +654,10 @@ public final class MainActivity extends Panel implements ReceiverService.Ui,Phot
         thumbs.execute(()->{
             if(ticket!=thumbSeq||closed)return;
             int d=Math.min(b.getWidth(),b.getHeight());
-            Bitmap tiny=Bitmap.createBitmap(170,132,Bitmap.Config.ARGB_8888);
-            int h=Math.max(1,d*132/170),x=(b.getWidth()-d)/2,y=(b.getHeight()-h)/2;
-            new Canvas(tiny).drawBitmap(b,new Rect(x,y,x+d,y+h),new Rect(0,0,170,132),new Paint(Paint.FILTER_BITMAP_FLAG));
+            int tw=280,th=216;
+            Bitmap tiny=Bitmap.createBitmap(tw,th,Bitmap.Config.ARGB_8888);
+            int h=Math.max(1,d*th/tw),x=(b.getWidth()-d)/2,y=(b.getHeight()-h)/2;
+            new Canvas(tiny).drawBitmap(b,new Rect(x,y,x+d,y+h),new Rect(0,0,tw,th),new Paint(Paint.FILTER_BITMAP_FLAG));
             for(Look l:list){
                 if(ticket!=thumbSeq||closed)return;
                 Bitmap icon=PhotoStore.render(tiny,l,()->false);

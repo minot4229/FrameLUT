@@ -23,6 +23,7 @@ final class LibraryDialog extends Dialog {
     private final LinearLayout root,entries,top,filters;
     private final ScrollView scroll;
     private final TextView count,groupButton,sortButton,direction,star,search;
+    private final ImageButton viewMode;
     private final EditText query;
     private final QuickShelf shelf;
     private final Set<String> folded=new HashSet<>();
@@ -33,8 +34,8 @@ final class LibraryDialog extends Dialog {
     private Sort sort;
     private boolean descending,favorites;
     private volatile boolean closed;
-    private int columns;
-    private boolean wide;
+    private int columns,tileHeight;
+    private boolean wide,grid;
     private volatile int epoch;
     private final Runnable update=this::refreshData;
     private void refreshData(){
@@ -56,22 +57,32 @@ final class LibraryDialog extends Dialog {
         sort=Sort.valueOf(data.db.getString(key+"sort",photos?"ADDED":"USES"));
         descending=data.db.getBoolean(key+"desc",true);
         favorites=data.db.getBoolean(key+"favorites",false);
+        grid=data.db.getBoolean(key+"grid",true);
         Window w=getWindow();
         w.setBackgroundDrawable(a.box(BG,0,0));
         w.setStatusBarColor(BG);w.setNavigationBarColor(PANEL);
         w.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE|WindowManager.LayoutParams.SOFT_INPUT_STATE_HIDDEN);
         root=a.group(true);root.setBackgroundColor(BG);
-        top=a.add(root,a.group(false),MATCH,50,0);a.pad(top,14,0);
+        top=a.add(root,a.group(false),MATCH,50,0);a.pad(top,12,0);
         a.add(top,a.label(photos?"照片库":"LUT 库",21,TEXT,true),WRAP,MATCH,0);
         a.gap(top,7);
         count=a.add(top,a.label("",12,MUTED,false),0,MATCH,1);a.ellipsis(count);
-        search=button(top,"搜索",TEXT,54,this::toggleSearch);
-        button(top,photos?"打开":"导入",ACCENT,54,()->{
+        viewMode=a.add(top,new ImageButton(a),40,40,0);
+        viewMode.setBackground(a.box(SOFT,12,0));
+        a.pad(viewMode,9,9);
+        a.action(viewMode,"",()->{
+            grid=!grid;
+            data.db.edit().putBoolean(key+"grid",grid).apply();
+            configure(root.getWidth()/a.getResources().getDisplayMetrics().density);
+            rebuild(true);
+        });
+        search=button(top,"搜索",TEXT,46,this::toggleSearch);
+        button(top,photos?"打开":"导入",ACCENT,46,()->{
             if(photos){dismiss();a.pick(MainActivity.PICK_PHOTO);}
             else a.pick(MainActivity.PICK_LUT);
         });
         a.gap(top,5);
-        TextView done=button(top,"完成",BG,56,this::dismiss);
+        TextView done=button(top,"完成",BG,50,this::dismiss);
         done.setBackground(a.box(ACCENT,19,0));
         query=a.add(root,new EditText(a),MATCH,44,0);
         query.setSingleLine(true);query.setHint("搜索名称、风格或来源");
@@ -109,7 +120,7 @@ final class LibraryDialog extends Dialog {
         root.addOnLayoutChangeListener((v,x,y,r,b,x0,y0,r0,b0)->{
             if(r-x<=0||closed)return;
             float width=(r-x)/a.getResources().getDisplayMetrics().density;
-            if(columns!=columnCount(width)||wide!=(width>=650&&a.landscape())){
+            if(columns!=columnCount(width)||wide!=(width>=650&&a.landscape())||(grid&&tileHeight!=heightFor(width))){
                 root.post(()->{if(!closed){configure(width);rebuild(false);}});
             }
         });
@@ -120,15 +131,24 @@ final class LibraryDialog extends Dialog {
         rebuild(true);
     }
     private int columnCount(float width){
-        return photos?Math.max(2,Math.min(6,(int)(width/161))):Math.max(1,Math.min(3,(int)(width/325)));
+        if(grid)return Math.max(2,Math.min(7,(int)(width/116)));
+        return Math.max(1,Math.min(3,(int)(width/325)));
+    }
+    private int heightFor(float width){
+        int n=columnCount(width);
+        return 30+Math.min(130,Math.max(81,Math.round(.82f*((width-24-8*(n-1))/n))));
     }
     private void configure(float width){
         columns=columnCount(width);
+        tileHeight=heightFor(width);
+        viewMode.setImageResource(grid?R.drawable.view_list:R.drawable.view_grid);
+        String switchTo=grid?"切换到列表视图":"切换到图标视图";
+        viewMode.setContentDescription(switchTo);viewMode.setTooltipText(switchTo);
         boolean compact=width>=650&&a.landscape();
         if(compact==wide)return;
         wide=compact;
         ((ViewGroup)filters.getParent()).removeView(filters);
-        if(wide)top.addView(filters,3,new LinearLayout.LayoutParams(a.dp(Math.min(394,width-310)),MATCH));
+        if(wide)top.addView(filters,3,new LinearLayout.LayoutParams(a.dp(Math.min(394,width-334)),MATCH));
         else root.addView(filters,2,new LinearLayout.LayoutParams(MATCH,a.dp(48)));
         getWindow().getDecorView().setSystemUiVisibility(wide?
                 View.SYSTEM_UI_FLAG_FULLSCREEN|View.SYSTEM_UI_FLAG_HIDE_NAVIGATION|View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY:
@@ -218,41 +238,52 @@ final class LibraryDialog extends Dialog {
             note.setGravity(Gravity.CENTER);
         }
         LinearLayout singles=null;
-        for(Map.Entry<String,List<Item>> part:sections(all,group,sort,descending).entrySet()){
+        int packed=0;
+        Map<String,List<Item>> sections=sections(all,group,sort,descending);
+        int perRow=grid&&sections.size()>1?Math.min(columns,sections.size()):columns;
+        int height=grid?tileHeight:wide?66:78;
+        for(Map.Entry<String,List<Item>> part:sections.entrySet()){
             String name=part.getKey();
             List<Item> items=part.getValue();
             // Small groups are common for presets. Share a row instead of leaving
             // half of the landscape list empty under each single-item heading.
-            if(wide&&!photos&&group!=Group.NONE&&items.size()==1){
-                if(singles==null)singles=a.add(entries,a.group(false),MATCH,101,0);
+            if((grid||wide)&&group!=Group.NONE&&items.size()==1){
+                if(singles==null)singles=a.add(entries,a.group(false),MATCH,height+(wide?36:44),0);
                 else a.gap(singles,8);
                 LinearLayout block=a.add(singles,a.group(true),0,MATCH,1);
                 if(!heading(block,name,1)){
-                    LinearLayout row=a.add(block,a.group(false),MATCH,66,0);
-                    lookCard(row,items.get(0));
+                    LinearLayout row=a.add(block,a.group(false),MATCH,height,0);
+                    card(row,items.get(0));
                 }
-                if(singles.getChildCount()==3)singles=null;
+                if(++packed==perRow){singles=null;packed=0;}
                 continue;
             }
-            if(singles!=null){a.gap(singles,8);a.add(singles,new Space(a),0,MATCH,1);singles=null;}
+            if(singles!=null){padRow(singles,packed,perRow);singles=null;packed=0;}
             if(group!=Group.NONE){
                 if(heading(entries,name,items.size()))continue;
             }
             for(int start=0;start<items.size();start+=columns){
-                LinearLayout row=a.add(entries,a.group(false),MATCH,photos?165:wide?66:78,0);
+                LinearLayout row=a.add(entries,a.group(false),MATCH,height,0);
                 for(int col=0;col<columns;col++){
                     if(col>0)a.gap(row,8);
                     if(start+col>=items.size()){a.add(row,new Space(a),0,MATCH,1);continue;}
-                    Item i=items.get(start+col);
-                    if(photos)photoCard(row,i);else lookCard(row,i);
+                    card(row,items.get(start+col));
                 }
                 a.gap(entries,7);
             }
         }
-        if(singles!=null){a.gap(singles,8);a.add(singles,new Space(a),0,MATCH,1);}
+        if(singles!=null)padRow(singles,packed,perRow);
         a.gap(entries,8);
         int render=epoch;
         scroll.post(()->{if(render==epoch)scroll.scrollTo(0,offset);});
+    }
+    private void padRow(LinearLayout row,int used,int target){
+        for(int k=used;k<target;k++){a.gap(row,8);a.add(row,new Space(a),0,MATCH,1);}
+    }
+    private void card(LinearLayout row,Item item){
+        if(grid)iconCard(row,item);
+        else if(photos)photoCard(row,item);
+        else lookCard(row,item);
     }
     private boolean heading(LinearLayout parent,String name,int amount){
         boolean hidden=folded.contains(name);
@@ -278,12 +309,7 @@ final class LibraryDialog extends Dialog {
         TextView b=a.add(parent,a.label("⋯",21,MUTED,true),40,MATCH,0);
         b.setGravity(Gravity.CENTER);a.action(b,"管理 "+i.name,()->options(i));
     }
-    private void photoCard(LinearLayout row,Item i){
-        File f=new File(a.dir,i.id);
-        LinearLayout card=a.add(row,a.group(true),0,MATCH,1);
-        card.setBackground(a.box(PANEL,12,f.equals(a.current)?ACCENT:0));
-        a.pad(card,4,4);
-        ImageView image=a.add(card,a.icon(),MATCH,0,1);
+    private void loadPhoto(ImageView image,Item i,File f){
         Bitmap bitmap=a.icons.get(i.id);
         if(bitmap!=null)image.setImageBitmap(bitmap);
         else{
@@ -297,13 +323,59 @@ final class LibraryDialog extends Dialog {
                 }catch(Exception ignored){}
             });
         }
-        LinearLayout caption=a.add(card,a.group(false),MATCH,48,0);
-        LinearLayout text=a.add(caption,a.group(true),0,MATCH,1);a.pad(text,5,0);
-        TextView name=a.add(text,a.label(i.name,12,TEXT,true),MATCH,25,0);a.ellipsis(name);
-        TextView summary=a.add(text,a.label(details(i),10,i.favorite?ACCENT:MUTED,false),MATCH,20,0);
-        a.ellipsis(summary);menu(caption,i);
+    }
+    private void loadLook(ImageView image,Look look){
+        Bitmap preview=a.swatches.get(look.id);
+        image.setImageBitmap(preview==null?a.sample(look):preview);
+        thumbnails.put(look.id,image);
+    }
+    private void photoCard(LinearLayout row,Item i){
+        File f=new File(a.dir,i.id);
+        LinearLayout card=a.add(row,a.group(false),0,MATCH,1);
+        card.setBackground(a.box(PANEL,12,f.equals(a.current)?ACCENT:0));
+        a.pad(card,7,0);
+        loadPhoto(a.add(card,a.icon(),78,54,0),i,f);
+        LinearLayout text=a.add(card,a.group(true),0,54,1);a.pad(text,10,0);
+        TextView name=a.add(text,a.label(i.name,14,TEXT,true),MATCH,28,0);a.ellipsis(name);
+        TextView summary=a.add(text,a.label(details(i),11,i.favorite?ACCENT:MUTED,false),MATCH,23,0);
+        a.ellipsis(summary);menu(card,i);
         a.action(card,"回看 "+i.name,()->{dismiss();a.review(f);});
         card.setOnLongClickListener(v->{options(i);return true;});
+    }
+    private void iconCard(LinearLayout row,Item i){
+        File f=photos?new File(a.dir,i.id):null;
+        Look look=photos?null:data.find(i.id);
+        if(!photos&&look==null)return;
+        boolean selected=photos?f.equals(a.current):look==a.chosen;
+        LinearLayout card=a.add(row,a.group(true),0,MATCH,1);
+        card.setSelected(selected);
+        card.setBackground(a.box(PANEL,12,selected?ACCENT:0));
+        a.pad(card,3,3);
+        FrameLayout preview=a.add(card,new FrameLayout(a),MATCH,0,1);
+        ImageView image=a.icon();
+        preview.addView(image,new FrameLayout.LayoutParams(MATCH,MATCH));
+        if(photos){
+            loadPhoto(image,i,f);
+            a.action(card,"回看 "+i.name,()->{dismiss();a.review(f);});
+            card.setOnLongClickListener(v->{options(i);return true;});
+        }else{
+            loadLook(image,look);
+            a.action(card,"应用 "+i.name+"，长按拖入快捷栏",()->{dismiss();a.choose(look);});
+            shelf.source(card,look);
+            boolean pinned=data.onShelf(i.id);
+            badge(preview,pinned?"✓":"＋",pinned?OK:TEXT,Gravity.START,
+                    (pinned?"移出快捷栏 ":"加入快捷栏 ")+i.name,()->pin(look));
+        }
+        badge(preview,"⋯",TEXT,Gravity.END,"管理 "+i.name,()->options(i));
+        TextView name=a.add(card,a.label((i.favorite?"★ ":"")+i.name,12,selected||i.favorite?ACCENT:TEXT,true),MATCH,25,0);
+        name.setGravity(Gravity.CENTER);a.pad(name,3,0);a.ellipsis(name);
+    }
+    private void badge(FrameLayout preview,String text,int color,int side,String desc,Runnable fn){
+        TextView chip=a.label(text,17,color,true);
+        chip.setGravity(Gravity.CENTER);
+        chip.setBackground(new android.graphics.drawable.InsetDrawable(a.box(0xbb101216,13,0),a.dp(5)));
+        preview.addView(chip,new FrameLayout.LayoutParams(a.dp(36),a.dp(36),Gravity.TOP|side));
+        a.action(chip,desc,fn);
     }
     private void lookCard(LinearLayout row,Item i){
         Look look=data.find(i.id);
@@ -314,9 +386,7 @@ final class LibraryDialog extends Dialog {
         TextView handle=a.add(card,a.label("⠿",16,DIM,false),21,MATCH,0);
         handle.setGravity(Gravity.CENTER);
         ImageView image=a.add(card,a.icon(),67,56,0);
-        Bitmap preview=a.swatches.get(i.id);
-        image.setImageBitmap(preview==null?a.sample(look):preview);
-        thumbnails.put(i.id,image);
+        loadLook(image,look);
         a.gap(card,10);
         LinearLayout text=a.add(card,a.group(true),0,56,1);
         TextView name=a.add(text,a.label(i.name,14,TEXT,true),MATCH,29,0);a.ellipsis(name);
