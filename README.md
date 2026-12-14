@@ -17,6 +17,12 @@ FrameLUT 原创代码及资源按 [PolyForm Noncommercial 1.0.0](LICENSE) 公开
 3. 轻点照片隐藏或显示工具，双击或双指缩放，放大后可以拖动。按住照片看原图。调色强度和选中的 LUT 会沿用到下一张。
 4. 点「保存」在系统相册 Pictures/FrameLUT 新建一张 JPEG，长边至多 2560 像素，质量 95。它不带原片 EXIF。全分辨率原片仍在相机卡上。
 
+### 中式公园·早八
+
+[下载 10 款 33 阶 LUT（ZIP，2.8 MB）](luts/park-morning-10.zip?raw=1)。解压后，在「LUT 库 → 导入」里多选这 10 个 `.cube` 文件。文件名里的「5成」表示建议把强度调到 50%。拍亭台全景可以先试「哈苏自然」，树荫下拍人可以试「自然肤色」。
+
+这套 LUT 由 [LUT Archive](https://lut.openanthropic.com/download)（MIT）、[Lightframes](https://www.lightframes.si/free-presets-luts) 和 [DAEDAL](https://daedal.art/luts/)（后两者为 CC0）提供。品牌名表示模拟风格。压缩包内附逐款来源、许可和试色建议。
+
 ## LUT 库和照片库
 
 从 0.4.15 起，应用不再限制单次导入的 LUT 数量和库内总数。导入仍受手机可用空间及系统文件选择器影响。单个文件支持 2–65 阶 3D `.cube`，最大 24 MiB。重启时仅扫描目录，使用或生成预览时再读取色表。
