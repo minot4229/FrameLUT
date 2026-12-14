@@ -1,0 +1,271 @@
+package studio.framelut;
+
+import android.animation.ValueAnimator;
+import android.graphics.drawable.GradientDrawable;
+import android.view.*;
+import android.view.animation.PathInterpolator;
+import android.widget.*;
+import static studio.framelut.Panel.*;
+
+/** One floating layer in both orientations. The photo always owns the entire preview. */
+final class PreviewOverlay {
+    private final MainActivity a;
+    private final FrameLayout layer;
+    private final LinearLayout rail,railTools,actions,dock,looks,meter,readout;
+    private final View divider;
+    private final ScrollView strip;
+    private final HorizontalScrollView timeline;
+    private final TextView follow,link,ftp,save,rotate,library,level;
+    private final ValueAnimator fade=new ValueAnimator();
+    private float shown=1f;
+    private boolean wide,attached,canSave;
+
+    PreviewOverlay(MainActivity activity){
+        a=activity;
+        layer=new FrameLayout(a);
+        // Leave loading/error feedback above the menus. Empty space passes touches to the photo.
+        a.viewBox.addView(layer,2,new FrameLayout.LayoutParams(MATCH,MATCH));
+        rail=panel();
+        railTools=a.add(rail,a.group(true),MATCH,WRAP,0);
+        follow=a.add(railTools,a.label("",12,OK,true),MATCH,38,0);
+        follow.setGravity(Gravity.CENTER);
+        a.action(follow,"跟随最新",a::toggleFollow);
+        TextView photos=a.add(railTools,a.label("照片库",12,TEXT,true),MATCH,36,0);
+        photos.setGravity(Gravity.CENTER);
+        a.action(photos,"照片库",()->a.openLibrary(true));
+        strip=a.add(rail,new ScrollView(a),MATCH,0,1);
+        strip.setVerticalScrollBarEnabled(false);
+        strip.setOverScrollMode(View.OVER_SCROLL_NEVER);
+        timeline=a.add(rail,new HorizontalScrollView(a),0,MATCH,1);
+        timeline.setHorizontalScrollBarEnabled(false);
+        timeline.setOverScrollMode(View.OVER_SCROLL_NEVER);
+
+        actions=panel();
+        rotate=tool("横屏",R.drawable.rotate,TEXT,a::toggleOrientation);
+        rotate.setOnLongClickListener(v->{a.followSensor();return true;});
+        link=tool("相机",R.drawable.wide_camera,TEXT,()->{
+            if(wide&&ReceiverService.active&&!a.direct.active())a.connectionPanel();else a.direct.open();
+        });
+        ftp=tool("FTP",R.drawable.ftp_receive,TEXT,a::connectionPanel);
+        save=tool("保存",R.drawable.wide_export,ACCENT,a::export);
+        save.setContentDescription("保存预览");
+        tool("更多",R.drawable.wide_more,TEXT,this::more);
+
+        dock=panel();
+        a.pad(dock,6,0);
+        looks=a.add(dock,a.group(false),MATCH,72,0);
+        library=a.add(looks,a.label("LUT 库",12,ACCENT,true),60,50,0);
+        library.setGravity(Gravity.CENTER);
+        a.action(library,"LUT 库",()->a.openLibrary(false));
+        looks.addView(a.scroller,new LinearLayout.LayoutParams(0,MATCH,1));
+        divider=a.add(dock,new View(a),1,38,0);
+        divider.setBackgroundColor(0x30ffffff);
+        meter=a.add(dock,a.group(true),215,MATCH,0);
+        readout=a.add(meter,a.group(false),MATCH,24,0);
+        level=a.add(readout,a.label("强度",12,0xffc6c9cc,true),0,MATCH,1);
+        readout.addView(a.strengthValue,new LinearLayout.LayoutParams(a.dp(50),MATCH));
+        fade.setInterpolator(new PathInterpolator(.2f,0,.15f,1));
+        fade.addUpdateListener(v->drawFraction((float)v.getAnimatedValue()));
+    }
+
+    private LinearLayout panel(){
+        LinearLayout p=a.group(true);
+        GradientDrawable surface=a.box(0xe018191c,19,0);
+        surface.setStroke(a.dp(1),0x27ffffff);
+        p.setBackground(surface);p.setElevation(a.dp(4));
+        p.setClickable(true);
+        layer.addView(p);
+        return p;
+    }
+    private void position(LinearLayout panel,int gravity,int w,int h,int left,int top,int right,int bottom){
+        FrameLayout.LayoutParams lp=new FrameLayout.LayoutParams(w>0?a.dp(w):w,h>0?a.dp(h):h,gravity);
+        lp.setMargins(a.dp(left),a.dp(top),a.dp(right),a.dp(bottom));
+        panel.setLayoutParams(lp);
+    }
+    private void size(View view,int w,int h,float weight){
+        view.setLayoutParams(new LinearLayout.LayoutParams(w>0?a.dp(w):w,h>0?a.dp(h):h,weight));
+    }
+    private TextView tool(String title,int icon,int tint,Runnable action){
+        TextView t=a.add(actions,a.label(title,11,tint,true),MATCH,0,1);
+        t.setGravity(Gravity.CENTER);t.setSingleLine(true);
+        t.setCompoundDrawablesWithIntrinsicBounds(0,icon,0,0);
+        t.setCompoundDrawablePadding(a.dp(3));
+        a.action(t,title,action);return t;
+    }
+    private void more(){
+        Panel.Sheet sheet=a.new Sheet("更多");
+        sheet.note(a.photoLabel);
+        if(a.current!=null)sheet.note(a.chosen==Look.ORIGINAL?"原图":a.chosen.name+"    ·    强度 "+a.amount+"%");
+        entry(sheet,"照片库",()->a.openLibrary(true));
+        entry(sheet,"LUT 库",()->a.openLibrary(false));
+        entry(sheet,"打开照片",()->a.pick(MainActivity.PICK_PHOTO));
+        entry(sheet,"导入 LUT",()->a.pick(MainActivity.PICK_LUT));
+        entry(sheet,a.direct.active()?"相机直连 · "+a.direct.state:"相机直连",a.direct::open);
+        entry(sheet,ReceiverService.active?"FTP · 收到 "+ReceiverService.received.get()+" 张":"FTP 接收",a::connectionPanel);
+        entry(sheet,"使用说明",a::guide);
+        sheet.show();
+    }
+    private void entry(Panel.Sheet sheet,String title,Runnable r){
+        a.gap(sheet.body,7);
+        a.add(sheet.body,a.pill(title,TEXT,SOFT,()->{sheet.dismiss();r.run();}),MATCH,44,0);
+    }
+    void updateActions(boolean enabled){
+        canSave=enabled;
+        boolean direct=a.direct.active(),receiving=ReceiverService.active;
+        boolean combined=wide&&receiving&&!direct;
+        link.setText(direct?(a.direct.ready()?"直连 "+a.direct.count:"连接中"):combined?"FTP":wide?"相机":"相机直连");
+        link.setTextColor(a.direct.ready()||combined?OK:TEXT);
+        link.setContentDescription(combined?"FTP 接收":"相机直连");
+        ftp.setText(receiving?"FTP "+ReceiverService.received.get():"FTP");
+        ftp.setTextColor(receiving?OK:TEXT);
+        ftp.setContentDescription(receiving?"FTP 接收中":"FTP 接收");
+        save.setEnabled(enabled);save.setAlpha(enabled?1f:.45f);
+        follow.setText(a.automatic?"● 跟随":"↑ 最新");
+        follow.setTextColor(a.automatic?OK:ACCENT);
+        follow.setContentDescription(a.automatic?"跟随最新":"回到最新");
+    }
+    private static void detach(View v){
+        ViewGroup p=(ViewGroup)v.getParent();
+        if(p!=null)p.removeView(v);
+    }
+
+    // Keep the slider, swatches and photo thumbnails alive while changing their layout.
+    void attach(boolean landscape){
+        if(!attached||landscape!=wide){
+            wide=landscape;attached=true;
+            fade.cancel();
+            detach(a.recent);
+            if(wide)strip.addView(a.recent,new ScrollView.LayoutParams(MATCH,WRAP));
+            else timeline.addView(a.recent,new HorizontalScrollView.LayoutParams(WRAP,MATCH));
+            strip.setVisibility(wide?View.VISIBLE:View.GONE);
+            timeline.setVisibility(wide?View.GONE:View.VISIBLE);
+            a.recent.setOrientation(wide?LinearLayout.VERTICAL:LinearLayout.HORIZONTAL);
+            a.recent.setGravity(wide?Gravity.CENTER_HORIZONTAL:Gravity.CENTER_VERTICAL);
+            a.pad(a.recent,wide?0:2,0);
+            detach(a.slider);
+            if(wide)meter.addView(a.slider,new LinearLayout.LayoutParams(MATCH,a.dp(42)));
+            else readout.addView(a.slider,1,new LinearLayout.LayoutParams(0,MATCH,1));
+            // Landscape keeps the library action after the swatches. Portrait aligns it
+            // with the photo library button in the floating row directly above.
+            detach(library);
+            looks.addView(library,wide?1:0,new LinearLayout.LayoutParams(a.dp(60),a.dp(50)));
+            rotate.setText(wide?"竖屏":"横屏");
+            rotate.setContentDescription("切换到"+rotate.getText()+"，长按跟随手机传感器");
+            ftp.setVisibility(wide?View.GONE:View.VISIBLE);
+            updateActions(canSave);
+            drawFraction(a.immersed?0f:1f);
+        }
+        arrangePanels();
+        layoutHistory();layoutLooks();a.markLooks();
+    }
+    private void arrangePanels(){
+        int width=a.getResources().getConfiguration().screenWidthDp;
+        int height=a.getResources().getConfiguration().screenHeightDp;
+        actions.setOrientation(wide?LinearLayout.VERTICAL:LinearLayout.HORIZONTAL);
+        actions.setGravity(Gravity.CENTER);
+        a.pad(actions,wide?0:4,3);
+        rail.setOrientation(wide?LinearLayout.VERTICAL:LinearLayout.HORIZONTAL);
+        rail.setGravity(Gravity.CENTER);
+        dock.setOrientation(wide?LinearLayout.HORIZONTAL:LinearLayout.VERTICAL);
+        dock.setGravity(Gravity.CENTER);
+        int room=Math.max(0,height-106);
+        if(wide){
+            position(actions,Gravity.END|Gravity.TOP,60,room<258?MATCH:258,0,12,12,94);
+            position(rail,Gravity.START|Gravity.TOP,74,MATCH,12,12,0,94);
+            position(dock,Gravity.START|Gravity.BOTTOM,MATCH,74,12,0,12,10);
+        }else{
+            position(actions,Gravity.TOP|Gravity.CENTER_HORIZONTAL,MATCH,58,12,12,12,0);
+            position(rail,Gravity.BOTTOM|Gravity.CENTER_HORIZONTAL,MATCH,68,12,0,12,134);
+            position(dock,Gravity.BOTTOM|Gravity.CENTER_HORIZONTAL,MATCH,116,12,0,12,10);
+        }
+        FrameLayout.LayoutParams info=(FrameLayout.LayoutParams)a.status.getLayoutParams();
+        info.bottomMargin=a.dp(wide?99:211);a.status.setLayoutParams(info);
+        for(int i=0;i<actions.getChildCount();i++){
+            TextView v=(TextView)actions.getChildAt(i);
+            size(v,wide?MATCH:0,wide?0:MATCH,1);
+            int side=wide&&room<166?0:a.dp(21);
+            android.graphics.drawable.Drawable glyph=v.getCompoundDrawables()[1];
+            if(glyph!=null&&glyph.getBounds().width()!=side){
+                glyph.setBounds(0,0,side,side);
+                v.setCompoundDrawables(null,glyph,null,null);
+            }
+        }
+        rail.setPadding(0,0,wide?0:a.dp(6),wide?a.dp(6):0);
+        size(railTools,wide?MATCH:66,wide?76:MATCH,0);
+        size(follow,MATCH,0,1);
+        size(railTools.getChildAt(1),MATCH,0,1);
+        size(looks,wide?0:MATCH,wide?MATCH:71,wide?1:0);
+        size(divider,wide?1:MATCH,wide?38:1,0);
+        size(meter,wide?Math.min(244,Math.max(155,Math.round(width*.31f))):MATCH,wide?MATCH:44,0);
+        meter.setPadding(a.dp(wide?13:5),wide?a.dp(5):0,a.dp(9),0);
+        size(readout,MATCH,wide?24:MATCH,0);
+        a.pad(readout,wide?6:0,0);
+        size(level,wide?0:50,MATCH,wide?1:0);
+        level.setGravity(wide?Gravity.START|Gravity.CENTER_VERTICAL:Gravity.CENTER);
+    }
+
+    void layoutHistory(){
+        rail.setVisibility(wide||!a.recentViews.isEmpty()?View.VISIBLE:View.GONE);
+        for(ImageView thumb:a.recentViews.values()){
+            View frame=(View)thumb.getParent();
+            LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(a.dp(wide?62:56),a.dp(wide?48:54));
+            if(wide)p.bottomMargin=a.dp(5);else p.rightMargin=a.dp(5);
+            frame.setLayoutParams(p);
+        }
+        revealSelection();
+    }
+    void revealSelection(){
+        View scroll=wide?strip:timeline;
+        scroll.post(()->{
+            if((wide?strip:timeline)!=scroll||a.closed)return;
+            if(a.automatic){scroll.scrollTo(0,0);return;}
+            if(a.current==null)return;
+            ImageView item=a.recentViews.get(a.current.getName());
+            if(item==null)return;
+            View frame=(View)item.getParent();
+            if(wide){
+                if(frame.getTop()<strip.getScrollY()||frame.getBottom()>strip.getScrollY()+strip.getHeight())
+                    strip.scrollTo(0,Math.max(0,frame.getTop()-(strip.getHeight()-frame.getHeight())/2));
+            }else if(frame.getLeft()<scroll.getScrollX()||frame.getRight()>scroll.getScrollX()+scroll.getWidth())
+                scroll.scrollTo(Math.max(0,frame.getLeft()-(scroll.getWidth()-frame.getWidth())/2),0);
+        });
+    }
+    void layoutLooks(){
+        int width=a.getResources().getConfiguration().screenWidthDp;
+        int tile=wide?66:Math.min(66,Math.max(48,(width-114)/5));
+        a.pad(a.lookRow,wide?4:3,wide?5:3);
+        for(int i=0;i<a.lookRow.getChildCount();i++){
+            View child=a.lookRow.getChildAt(i);
+            if(child instanceof Space){size(child,wide?6:3,1,0);continue;}
+            LinearLayout item=(LinearLayout)child;
+            size(item,tile,64,0);
+            size(item.getChildAt(0),MATCH,44,0);
+            size(item.getChildAt(1),MATCH,20,0);
+        }
+    }
+    void drag(float distance){
+        fade.cancel();
+        float progress=Math.min(1f,distance/a.dp(38));
+        drawFraction(a.immersed?progress:1f-progress);
+    }
+    void setVisible(boolean visible,boolean animate){
+        fade.cancel();
+        float target=visible?1f:0f;
+        if(!animate||shown==target){drawFraction(target);return;}
+        fade.setFloatValues(shown,target);
+        // Finish just the remaining travel after a finger drag.
+        fade.setDuration(Math.max(32,Math.round(Math.abs(target-shown)*115)));
+        fade.start();
+    }
+    private void drawFraction(float fraction){
+        shown=fraction;
+        layer.setVisibility(shown==0f?View.INVISIBLE:View.VISIBLE);
+        layer.setAlpha(shown);
+        float edge=1f-shown;
+        rail.setTranslationX(wide?-edge*a.dp(34):0f);
+        rail.setTranslationY(wide?0f:edge*a.dp(26));
+        actions.setTranslationX(wide?edge*a.dp(30):0f);
+        actions.setTranslationY(wide?0f:-edge*a.dp(24));
+        dock.setTranslationY(edge*a.dp(38));
+    }
+}

@@ -9,8 +9,6 @@ import android.content.res.ColorStateList;
 import android.content.res.Configuration;
 import android.database.Cursor;
 import android.graphics.*;
-import android.graphics.drawable.GradientDrawable;
-import android.graphics.drawable.InsetDrawable;
 import android.net.Uri;
 import android.os.*;
 import android.provider.*;
@@ -39,13 +37,12 @@ public final class MainActivity extends Panel implements ReceiverService.Ui,Phot
     static final int MAX_IMPORTS=48;
     final android.util.LruCache<String,Bitmap> icons=new android.util.LruCache<>(50);
     SharedPreferences prefs;
-    LinearLayout root,header,body,meta,recent,lookRow,controls,editing,empty,mix;
-    LandscapeOverlay overlay;
-    ScrollView toolsPane;
+    LinearLayout recent,lookRow,empty;
+    PreviewOverlay overlay;
     View emptyMark;
-    HorizontalScrollView timeline,scroller;
-    TextView connect,connectionMini,filename,follow,status,strengthValue,editName,save,emptyConnect;
-    TextView directButton,rotate;
+    HorizontalScrollView scroller;
+    TextView status,strengthValue,emptyConnect;
+    String photoLabel="尚无照片";
     DirectController direct;
     FrameLayout viewBox;
     PhotoView plane;
@@ -135,21 +132,8 @@ public final class MainActivity extends Panel implements ReceiverService.Ui,Phot
     void post(Runnable r){if(!closed)main.post(()->{if(!closed)r.run();});}
 
     void buildScreen(){
-        root=group(true);root.setBackgroundColor(BG);
-        header=add(root,group(false),MATCH,54,0);pad(header,16,0);
-        ImageView mark=add(header,new ImageView(this),33,33,0);
-        mark.setImageResource(R.drawable.mark);
-        gap(header,5);
-        add(header,label("Frame",21,TEXT,true),WRAP,MATCH,0);
-        add(header,label("LUT",21,ACCENT,true),WRAP,MATCH,0);
-        gap(header,8);
-        connectionMini=add(header,label("",11,MUTED,false),0,MATCH,1);
-        ellipsis(connectionMini);
-        directButton=add(header,pill("相机直连",ACCENT,SOFT,direct::open),WRAP,36,0);
-        gap(header,6);
-        connect=add(header,pill("FTP",TEXT,SOFT,this::connectionPanel),WRAP,36,0);
-        body=add(root,group(true),MATCH,0,1);
-        viewBox=add(body,new FrameLayout(this),MATCH,0,1);
+        viewBox=new FrameLayout(this);
+        viewBox.setBackgroundColor(BG);
         plane=new PhotoView(this,this);
         viewBox.addView(plane,new FrameLayout.LayoutParams(MATCH,MATCH));
         empty=group(true);empty.setGravity(Gravity.CENTER);
@@ -166,57 +150,15 @@ public final class MainActivity extends Panel implements ReceiverService.Ui,Phot
         FrameLayout.LayoutParams sp=new FrameLayout.LayoutParams(WRAP,WRAP,Gravity.CENTER_HORIZONTAL|Gravity.BOTTOM);
         sp.bottomMargin=dp(12);viewBox.addView(status,sp);status.setVisibility(View.GONE);
 
-        rotate=pill("横屏",TEXT,SOFT,this::toggleOrientation);
-        rotate.setCompoundDrawablesRelativeWithIntrinsicBounds(R.drawable.rotate,0,0,0);
-        rotate.setCompoundDrawablePadding(dp(5));
-        GradientDrawable chip=box(0xe11b1e22,18,0);
-        chip.setStroke(dp(1),0x35ffffff);
-        rotate.setBackground(new InsetDrawable(chip,0,dp(6),0,dp(6)));
-        pad(rotate,12,0);
-        rotate.setOnLongClickListener(v->{
-            prefs.edit().remove(SCREEN_MODE).apply();
-            setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_FULL_SENSOR);
-            toast("已跟随手机传感器，无需开启系统自动旋转");
-            return true;
-        });
-        FrameLayout.LayoutParams corner=new FrameLayout.LayoutParams(WRAP,dp(48),Gravity.TOP|Gravity.END);
-        corner.topMargin=dp(6);corner.setMarginEnd(dp(12));
-        viewBox.addView(rotate,corner);
-
-        toolsPane=add(body,new ScrollView(this),MATCH,WRAP,0);
-        toolsPane.setVerticalScrollBarEnabled(false);
-        LinearLayout tools=group(true);
-        toolsPane.addView(tools,new ScrollView.LayoutParams(MATCH,WRAP));
-        meta=add(tools,group(false),MATCH,38,0);pad(meta,15,0);
-        TextView album=add(meta,pill("照片库",ACCENT,Color.TRANSPARENT,()->openLibrary(true)),WRAP,MATCH,0);
-        pad(album,0,0);gap(meta,10);
-        filename=add(meta,label("尚无照片",12,MUTED,false),0,MATCH,1);ellipsis(filename);
-        follow=add(meta,pill("跟随最新",OK,0x00000000,()->{
-            automatic=!automatic;
-            if(automatic){
-                File[] fs=PhotoStore.history(dir);
-                if(fs.length>0)showFile(fs[0],true,false);
-            }else{main.removeCallbacks(scheduledPreview);pending=null;}
-            refreshState();
-        }),WRAP,34,0);
-        timeline=add(tools,new HorizontalScrollView(this),MATCH,58,0);
-        timeline.setHorizontalScrollBarEnabled(false);
-        recent=group(false);pad(recent,14,2);timeline.addView(recent);
-        editing=add(tools,group(true),MATCH,WRAP,0);editing.setBackgroundColor(PANEL);
-        LinearLayout title=add(editing,group(false),MATCH,42,0);pad(title,15,0);
-        editName=add(title,label("原图",15,TEXT,true),0,MATCH,1);ellipsis(editName);
-        add(title,pill("LUT 库",ACCENT,Color.TRANSPARENT,()->openLibrary(false)),WRAP,38,0);
-        add(title,pill("＋ 导入",TEXT,SOFT,()->pick(PICK_LUT)),WRAP,34,0);
-        scroller=add(editing,new HorizontalScrollView(this),MATCH,81,0);
+        recent=group(false);
+        scroller=new HorizontalScrollView(this);
         scroller.setHorizontalScrollBarEnabled(false);
-        lookRow=group(false);pad(lookRow,12,0);scroller.addView(lookRow);
-        mix=add(editing,group(false),MATCH,42,0);pad(mix,17,0);
-        add(mix,label("强度",13,TEXT,false),WRAP,MATCH,0);
-        slider=add(mix,new SeekBar(this),0,MATCH,1);
+        lookRow=group(false);scroller.addView(lookRow);
+        slider=new SeekBar(this);
         slider.setMax(100);slider.setProgress(amount);slider.setProgressTintList(ColorStateList.valueOf(ACCENT));
         slider.setThumbTintList(ColorStateList.valueOf(ACCENT));
         slider.setContentDescription("LUT 强度");
-        strengthValue=add(mix,label(amount+"%",13,TEXT,false),46,MATCH,0);
+        strengthValue=label(amount+"%",13,ACCENT,false);
         strengthValue.setGravity(Gravity.CENTER_VERTICAL|Gravity.END);
         slider.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){
             public void onProgressChanged(SeekBar s,int p,boolean user){
@@ -226,14 +168,8 @@ public final class MainActivity extends Panel implements ReceiverService.Ui,Phot
             public void onStartTrackingTouch(SeekBar s){}
             public void onStopTrackingTouch(SeekBar s){}
         });
-        controls=add(editing,group(false),MATCH,60,0);pad(controls,14,6);
-        add(controls,pill("打开照片",TEXT,SOFT,()->pick(PICK_PHOTO)),0,42,1);
-        gap(controls,9);
-        add(controls,pill("使用说明",TEXT,SOFT,this::guide),0,42,1);
-        gap(controls,9);
-        save=add(controls,pill("保存预览",BG,ACCENT,this::export),0,42,1.1f);
-        overlay=new LandscapeOverlay(this);
-        setContentView(root);
+        overlay=new PreviewOverlay(this);
+        setContentView(viewBox);
         responsive();
     }
     static class Aperture extends View {
@@ -262,37 +198,36 @@ public final class MainActivity extends Panel implements ReceiverService.Ui,Phot
         prefs.edit().putInt(SCREEN_MODE,orientation).apply();
         setRequestedOrientation(orientation);
     }
+    void followSensor(){
+        prefs.edit().remove(SCREEN_MODE).apply();
+        setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_FULL_SENSOR);
+        toast("已跟随手机传感器，无需开启系统自动旋转");
+    }
+    void toggleFollow(){
+        automatic=!automatic;
+        if(automatic){
+            File[] fs=PhotoStore.history(dir);
+            if(fs.length>0)showFile(fs[0],true,false);
+        }else{main.removeCallbacks(scheduledPreview);pending=null;}
+        refreshState();
+    }
     @Override public void onConfigurationChanged(Configuration config){
         super.onConfigurationChanged(config);
-        if(overlay==null)return;
-        responsive();
+        if(overlay!=null)responsive();
     }
     void responsive(){
         boolean wide=landscape();
-        String target=wide?"竖屏":"横屏";
-        rotate.setText(target);
-        rotate.setContentDescription("切换到"+target+"，长按跟随手机传感器");
-        rotate.setVisibility(immersed||wide?View.GONE:View.VISIBLE);
         overlay.attach(wide);
         emptyMark.setVisibility(wide?View.GONE:View.VISIBLE);
-        header.setVisibility(immersed||wide?View.GONE:View.VISIBLE);
-        toolsPane.setVisibility(immersed||wide?View.GONE:View.VISIBLE);
-        updateHistoryVisibility();
-        if(immersed||wide)getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_FULLSCREEN|View.SYSTEM_UI_FLAG_HIDE_NAVIGATION|View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY);
-        else getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_VISIBLE);
-    }
-    // Receiving a photo only updates content. It must not reconfigure the window,
-    // reattach controls or reveal an overlay the photographer has hidden.
-    void updateHistoryVisibility(){
-        meta.setVisibility(immersed||current==null?View.GONE:View.VISIBLE);
-        timeline.setVisibility(immersed||overlay.active||recentViews.size()<2?View.GONE:View.VISIBLE);
+        getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_FULLSCREEN
+                |View.SYSTEM_UI_FLAG_HIDE_NAVIGATION|View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY);
     }
     @Override public void immersive(){
         immersed=!immersed;
-        if(overlay.active)overlay.setVisible(!immersed,true);else responsive();
+        overlay.setVisible(!immersed,true);
     }
     @Override public boolean slideControls(float distance,boolean release){
-        if(!overlay.active)return false;
+        if(current==null)return false;
         if(release){
             if(distance>=dp(14))immersed=!immersed;
             overlay.setVisible(!immersed,true);
@@ -476,12 +411,13 @@ public final class MainActivity extends Panel implements ReceiverService.Ui,Phot
     }
     void guide(){
         Sheet d=new Sheet("看片操作");
-          d.note("点「横屏」或「竖屏」固定方向，长按恢复跟随手机传感器。系统自动旋转关闭时仍可四向转屏。轻点照片可唤回隐藏的按钮。");
-          d.note("横屏时左侧选照片，底部选 LUT、调强度。上下轻扫画面或轻点可隐藏、唤回工具。");
-        d.note("轻点照片进入全屏，再点一次返回。双击或双指缩放，放大后可拖动。");
-          d.note("左右滑动切换快捷栏里的 LUT，长按照片看原图。长按 LUT 打开 LUT 库，拖到底部快捷栏，点按栏位可移出。");
-          d.note("两个库在「搜索」左边可切换图标和列表，分别记住视图、分组、组内排序和收藏筛选。点「⋯」可指定风格。");
-        d.note("点胶片条看旧照片时暂停跟随，点“回到最新”恢复。连拍收图按到达顺序显示。");
+        d.note("轻点照片或上下轻扫，隐藏或唤回悬浮工具。双击或双指缩放，放大后可拖动。");
+        d.note("竖屏顶部是操作栏，底部可选照片、切换 LUT 和调强度。横屏时照片条在左侧，操作栏在右侧。");
+        d.note("点「横屏」或「竖屏」固定方向，长按恢复跟随手机传感器。系统自动旋转关闭时仍可四向转屏。");
+        d.note("在照片上左右滑动切换 LUT，长按看原图。点「更多」可查看文件名和尺寸、打开本机照片或导入 LUT。");
+        d.note("长按快捷栏中的 LUT 打开 LUT 库。长按库中的条目可拖到底部快捷栏，点按栏位可移出。");
+        d.note("两个库在「搜索」左边可切换图标和列表，分别记住视图、分组、组内排序和收藏筛选。点「⋯」可指定风格。");
+        d.note("查看旧照片时暂停跟随，点「↑ 最新」恢复。连拍收图按到达顺序显示。");
         d.note("支持 2–65 阶 .cube。照片按 sRGB 预览，建议使用适合普通 JPEG 的 LUT。");
         d.note("本机仅缓存最近 48 张、最多 512 MB。清理缓存不会修改相机卡或系统相册。");
         d.note("保存预览会在相册 Pictures/FrameLUT 新建 JPEG，长边最高 2560 像素，不含原片 EXIF。");
@@ -501,7 +437,8 @@ public final class MainActivity extends Panel implements ReceiverService.Ui,Phot
         for(File file:PhotoStore.history(dir))file.delete();
         icons.evictAll();plane.show(null,null,amount);empty.setVisibility(View.VISIBLE);
         swatches.clear();
-        fillLookBar();fillHistory();refreshState();updateHistoryVisibility();
+        photoLabel="尚无照片";immersed=false;overlay.setVisible(true,false);
+        fillLookBar();fillHistory();refreshState();
     }
     void onDirectPhoto(File file){
         LibraryData.received(this,file,"相机直连");
@@ -515,20 +452,9 @@ public final class MainActivity extends Panel implements ReceiverService.Ui,Phot
         int count=ReceiverService.received.get();
         String active=linked?"相机已连":"等待相机";
         boolean live=direct.active();
-        String directLabel=live?(direct.ready()?"直连 "+direct.count:"连接中"):"相机直连";
-        directButton.setText(directLabel);directButton.setContentDescription(directLabel);
-        directButton.setTextColor(direct.ready()?OK:ACCENT);
-        connect.setText(on?"● FTP":"FTP");connect.setContentDescription(on?"FTP "+active:"FTP 接收");
-        connect.setTextColor(on?OK:TEXT);
-        connect.setBackground(box(on?0xff1c342d:SOFT,20,0));
-        connectionMini.setText(on&&!live?"收到 "+count+" 张":"");
         emptyConnect.setText(on?"查看 FTP":"FTP 收图");
-        follow.setText(automatic?"●  跟随最新":"回到最新");
-        follow.setTextColor(automatic?OK:ACCENT);
-        follow.setContentDescription(follow.getText());
         boolean canSave=original!=null&&!waiting&&!busy&&rendered!=null;
-        save.setEnabled(canSave);save.setAlpha(canSave?1f:.45f);
-        overlay.updateActions();
+        overlay.updateActions(canSave);
         String state=waiting?"正在载入…":busy?"正在调色…":pending!=null?"已收到 "+count+" 张":!ReceiverService.error.isEmpty()&&on?ReceiverService.error:"";
         status.setText(state);status.setVisibility(state.isEmpty()?View.GONE:View.VISIBLE);
         if(on||live)getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
@@ -586,7 +512,6 @@ public final class MainActivity extends Panel implements ReceiverService.Ui,Phot
             });
         }
         overlay.layoutHistory();
-        updateHistoryVisibility();
         dataChanged();
     }
     void markHistory(){
@@ -615,8 +540,8 @@ public final class MainActivity extends Panel implements ReceiverService.Ui,Phot
                     if(fresh)library.rememberLook(file,chosen);
                     swatches.clear();
                     plane.show(bit,null,amount);empty.setVisibility(View.GONE);
-                    filename.setText(PhotoStore.label(file)+"   ·   "+dim[0]+" × "+dim[1]);
-                    markHistory();updateHistoryVisibility();renderCurrent();updateLookIcons();dataChanged();
+                    photoLabel=PhotoStore.label(file)+"   ·   "+dim[0]+" × "+dim[1];
+                    markHistory();renderCurrent();updateLookIcons();dataChanged();
                 });
             }catch(Exception|OutOfMemoryError problem){
                 post(()->{if(ticket==loadSeq){waiting=false;busy=false;toast("照片已过期或无法解码");refreshState();}});
@@ -697,7 +622,6 @@ public final class MainActivity extends Panel implements ReceiverService.Ui,Phot
         boolean enabled=chosen!=Look.ORIGINAL;
         slider.setEnabled(enabled);slider.setAlpha(enabled?1f:.32f);
         strengthValue.setAlpha(enabled?1f:.4f);
-        editName.setText(enabled?"LUT   /   "+chosen.name:"原图");
     }
     void choose(Look l){
         library.selected(l,current);
