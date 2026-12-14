@@ -20,6 +20,16 @@
 
 详见索尼的[服务器设置](https://helpguide.sony.net/di/ftp_2540/v1/zh-cn/contents/FTP_server_registration.html)、[自动传输](https://helpguide.sony.net/di/ftp_2540/v1/zh-cn/contents/auto_transfer.html)及[JPEG 传输选择](https://helpguide.sony.net/di/ftp_2540/v1/zh-cn/contents/target_file_setting.html)。
 
+## 没有家用 Wi-Fi 时
+
+外拍使用手机个人热点，让相机作为客户端加入。索尼也在[无线 FTP 说明](https://support.d-imaging.sony.co.jp/app/transfer/zh-hans/instruction/21_ftp.php)中列出了个人热点。把家里的服务器配置留在原位，另选空位保存外拍参数。
+
+1. 手机开启带密码的个人热点，用 FrameLUT 开始接收。先开启热点，再看主机地址。若手机仍连着其他 Wi-Fi，注意选择热点对应的地址。
+2. 在相机上退出「Wi-Fi Direct 信息」。若为直连测试打开过遥控拍摄，可先将其关闭。进入「网络 → Wi-Fi → Wi-Fi连接 → 开」，在「访问点手动设置」选择手机热点，输入热点密码。
+3. 外拍服务器的主机名称填 FrameLUT 显示的热点 IPv4。手机重新开热点时地址可能变化。端口、用户、FTP 密码与前文一致。确认选中外拍服务器，打开「FTP功能」和「自动FTP传输」，看到「相机已连」后单拍验证。
+
+一次 A7M5 与一加 9 Pro 的 Wi-Fi Direct 试验中，手机加入了相机发出的网络。返回取景后手机仍能联系相机，FrameLUT 也能在手机本地响应 FTP。机身的 FTP 开关却提示未连到网络，手机未收到该次拍摄的照片。该提示发生在登录前，改动 FTP 密码不能解决。此试验未验证个人热点传图，也没有验证外部客户端从相机主动取图。
+
 ## 自己设置 FTP 密码（0.1.2）
 
 1. 在「连接相机 → FTP 密码 → 修改密码」里输入新主密码并保存。可输入 1 至 64 位可打印的 ASCII 字符，包括数字、英文字母和半角符号，不能全是空格。请使用本机专用密码，避免过短，也不要复用手机解锁码或银行卡密码。
