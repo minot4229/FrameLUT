@@ -39,7 +39,7 @@ public final class MainActivity extends Panel implements ReceiverService.Ui,Phot
     PhotoView plane;
     SeekBar slider;
     Sheet connection;
-    TextView host,password,serviceButton,serviceHint,burstToggle;
+    TextView host,password,pinAction,serviceButton,serviceHint,burstToggle;
     File dir,luts,current,pending,lastSeen;
     Bitmap original,rendered;
     volatile int loadSeq,renderSeq,thumbSeq,historySeq;
@@ -242,13 +242,16 @@ public final class MainActivity extends Panel implements ReceiverService.Ui,Phot
         detail(card,"端口","2121");
         detail(card,"用户","sony");
         showSecret=false;
-        password=detail(card,"密码","点击显示");
+        password=detail(card,"原密码","点击显示");
         password.setTextColor(ACCENT);
         action(password,"显示或隐藏相机连接密码",()->{
             showSecret=!showSecret;
             password.setText(showSecret?ReceiverService.secret(this):"点击显示");
         });
-        dialog.note("仅在可信私有网络使用，FTP 明文传输。使用后请停止接收。");
+        gap(card,3);
+        pinAction=add(card,pill("",ACCENT,SOFT,this::editPin),MATCH,40,0);
+        refreshPinButton();
+        dialog.note("数字密码可选，原密码始终有效。FTP 明文传输，仅在可信网络开启。");
         gap(box,5);
         burstToggle=add(box,pill("",TEXT,SOFT,()->{
             burst=!burst;prefs.edit().putBoolean("burst",burst).apply();refreshState();
@@ -261,6 +264,55 @@ public final class MainActivity extends Panel implements ReceiverService.Ui,Phot
         dialog.note("只想发一张时，改为仅保护。展开连拍组，选中单张后按 C3 保护。");
         dialog.dismissAction=()->{main.removeCallbacks(updateHost);connection=null;};
         dialog.show();refreshState();main.postDelayed(updateHost,3500);
+    }
+    void refreshPinButton(){
+        String label=prefs.getString(ReceiverService.PIN,"").isEmpty()
+                ?"设置数字密码":"数字密码已启用   ·   查看 / 修改";
+        pinAction.setText(label);
+        pinAction.setContentDescription(label);
+    }
+    void editPin(){
+        showSecret=false;
+        password.setText("点击显示");
+        String old=prefs.getString(ReceiverService.PIN,"");
+        LinearLayout body=group(true);
+        body.setPadding(dp(22),dp(10),dp(22),dp(4));
+        TextView hint=add(body,label("用下方数字或自填 6 至 12 位。相机用户仍填 sony，原密码仍可用。",14,MUTED,false),MATCH,WRAP,0);
+        hint.setLineSpacing(dp(3),1);
+        gap(body,10);
+        LinearLayout entry=add(body,group(false),MATCH,56,0);
+        EditText field=add(entry,new EditText(this),0,MATCH,1);
+        field.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);
+        field.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(12)});
+        field.setSaveEnabled(false);
+        field.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
+        field.setSingleLine(true);field.setSelectAllOnFocus(true);
+        field.setTextColor(TEXT);field.setTextSize(21);field.setTypeface(Typeface.MONOSPACE);
+        field.setText(old.isEmpty()?ReceiverService.randomPin():old);
+        gap(entry,6);
+        add(entry,pill("换一组",ACCENT,SOFT,()->{
+            field.setText(ReceiverService.randomPin());field.setSelection(field.length());
+        }),WRAP,36,0);
+        gap(body,8);
+        add(body,label("保存后用于新的 FTP 登录。连续输错 5 次，数字密码会暂停 30 秒。",12,MUTED,false),MATCH,WRAP,0);
+        AlertDialog.Builder builder=new AlertDialog.Builder(this).setTitle("相机数字密码")
+            .setView(body).setNegativeButton("取消",null)
+            .setPositiveButton(old.isEmpty()?"启用":"保存",null);
+        if(!old.isEmpty())builder.setNeutralButton("停用",(d,w)->{
+            prefs.edit().remove(ReceiverService.PIN).apply();
+            refreshPinButton();toast("新连接请使用原密码");
+        });
+        AlertDialog dialog=builder.create();
+        dialog.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_HIDDEN);
+        dialog.show();
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
+            String value=field.getText().toString();
+            if(!value.matches("[0-9]{6,12}")){field.setError("请填写 6 至 12 位数字");return;}
+            prefs.edit().putString(ReceiverService.PIN,value).apply();
+            refreshPinButton();
+            dialog.dismiss();
+            toast("数字密码已启用，原密码仍有效");
+        });
     }
     TextView detail(LinearLayout card,String key,String value){
         LinearLayout line=add(card,group(false),MATCH,WRAP,0);

@@ -27,6 +27,43 @@ public class CoreTest {
         }
         System.out.println("PASS: 3D LUT interpolation, domain, malformed files");
     }
+    // A fresh connection ensures a prior authenticated session cannot mask a PIN change.
+    static void expectLogin(PhotoFtp receiver,String password,int expectedCode)throws Exception{
+        try(Socket socket=new Socket("127.0.0.1",receiver.port())){
+            socket.setSoTimeout(5000);
+            BufferedReader read=new BufferedReader(new InputStreamReader(socket.getInputStream(),StandardCharsets.UTF_8));
+            PrintWriter send=new PrintWriter(socket.getOutputStream(),true);
+            expect(read,220);
+            send.println("USER sony");expect(read,331);
+            send.println("PASS "+password);expect(read,expectedCode);
+            send.println("QUIT");expect(read,221);
+        }
+    }
+    static void testPin(PhotoFtp receiver,String original)throws Exception{
+        String first="012345",second="987654321098";
+        expectLogin(receiver,first,530);
+        expectLogin(receiver,"",530);
+        expectLogin(receiver,original,230);
+        for(String invalid:new String[]{"12345","1234567890123","12345a","12 3456","+123456"}){
+            try{
+                receiver.setPin(invalid);
+                throw new AssertionError("invalid PIN accepted: "+invalid);
+            }catch(IllegalArgumentException expected){}
+        }
+        receiver.setPin(first);
+        expectLogin(receiver,first,230);
+        expectLogin(receiver,original,230);
+        expectLogin(receiver,second,530);
+        receiver.setPin(second);
+        expectLogin(receiver,first,530);
+        expectLogin(receiver,second,230);
+        expectLogin(receiver,original,230);
+        receiver.setPin("");
+        expectLogin(receiver,second,530);
+        expectLogin(receiver,"",530);
+        expectLogin(receiver,original,230);
+        System.out.println("PASS: optional PIN validation, enable, rotate, disable and original password");
+    }
     static void testServer()throws Exception{
         File dir=Files.createTempDirectory("framelut-test-").toFile();
         AtomicInteger count=new AtomicInteger();
@@ -42,6 +79,7 @@ public class CoreTest {
         };
         try(PhotoFtp receiver=new PhotoFtp(dir,0,password,events,InetAddress.getByName("127.0.0.1"))){
             receiver.start();
+            testPin(receiver,password);
             try(Socket ctrl=new Socket("127.0.0.1",receiver.port())){
                 ctrl.setSoTimeout(5000);
                 BufferedReader read=new BufferedReader(new InputStreamReader(ctrl.getInputStream(),"UTF-8"));

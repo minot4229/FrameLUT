@@ -18,6 +18,9 @@ public final class PhotoFtp implements Closeable {
     public static final int PORT=2121;
     public static final long LIMIT=64L*1024*1024;
     private final String password;
+    private byte[] pin;
+    private int pinFailures;
+    private long pinPausedUntil;
     private final File dir;
     private final Listener listener;
     private final Set<Closeable> sockets = ConcurrentHashMap.newKeySet();
@@ -42,6 +45,30 @@ public final class PhotoFtp implements Closeable {
         }catch(IOException e){server.close();throw e;}
     }
     public int port(){return server.getLocalPort();}
+    /** The optional camera PIN supplements the original password for new sessions. */
+    public synchronized void setPin(String value){
+        if(value==null||(!value.isEmpty()&&!value.matches("[0-9]{6,12}")))
+            throw new IllegalArgumentException("请输入 6 至 12 位数字");
+        pin=value.isEmpty()?null:value.getBytes(StandardCharsets.UTF_8);
+        pinFailures=0;
+        pinPausedUntil=0;
+    }
+    private synchronized boolean acceptsPassword(String candidate){
+        byte[] bytes=candidate.getBytes(StandardCharsets.UTF_8);
+        if(MessageDigest.isEqual(bytes,password.getBytes(StandardCharsets.UTF_8)))return true;
+        if(pin==null)return false;
+        long now=System.nanoTime();
+        if(pinPausedUntil!=0&&now-pinPausedUntil<0)return false;
+        if(MessageDigest.isEqual(bytes,pin)){
+            pinFailures=0;
+            return true;
+        }
+        if(++pinFailures>=5){
+            pinPausedUntil=now+TimeUnit.SECONDS.toNanos(30);
+            pinFailures=0;
+        }
+        return false;
+    }
     public void start(){new Thread(this::accept,"FrameLUT-FTP").start();}
     private static boolean local(InetAddress ip){
         return ip instanceof Inet4Address && (ip.isLoopbackAddress()||ip.isSiteLocalAddress()||ip.isLinkLocalAddress());
@@ -113,8 +140,9 @@ public final class PhotoFtp implements Closeable {
                         reply(out,"331 Password required");continue;
                     case "PASS":
                         if(logged){reply(out,"503 Already logged in");continue;}
-                        if(!known || !MessageDigest.isEqual(arg.getBytes(StandardCharsets.UTF_8),password.getBytes(StandardCharsets.UTF_8))){
+                        if(!known || !acceptsPassword(arg)){
                             reply(out,"530 Login incorrect");
+                            listener.problem("登录未成功，请检查 FTP 用户和密码");
                             if(++failures>=3)return;
                             continue;
                         }

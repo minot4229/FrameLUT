@@ -12,6 +12,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 public final class ReceiverService extends Service implements PhotoFtp.Listener {
     static final String STOP="studio.framelut.STOP";
     static final String CHANNEL="inbox";
+    static final String PIN="camera_pin";
     static final AtomicInteger received=new AtomicInteger();
     static volatile boolean active;
     static volatile int clients;
@@ -21,6 +22,12 @@ public final class ReceiverService extends Service implements PhotoFtp.Listener 
     static volatile Ui screen;
     private final Handler main=new Handler(Looper.getMainLooper());
     private PhotoFtp ftp;
+    private final SharedPreferences.OnSharedPreferenceChangeListener pinChange=(prefs,key)->{
+        if(PIN.equals(key)&&ftp!=null)ftp.setPin(prefs.getString(PIN,""));
+    };
+    static String randomPin(){
+        return String.format(Locale.ROOT,"%06d",100000+new SecureRandom().nextInt(900000));
+    }
     static String secret(Context ctx){
         SharedPreferences p=ctx.getSharedPreferences("settings",MODE_PRIVATE);
         String s=p.getString("password","");
@@ -55,6 +62,7 @@ public final class ReceiverService extends Service implements PhotoFtp.Listener 
     }
     @Override public void onCreate(){
         super.onCreate();
+        getSharedPreferences("settings",MODE_PRIVATE).registerOnSharedPreferenceChangeListener(pinChange);
         NotificationManager manager=getSystemService(NotificationManager.class);
         manager.createNotificationChannel(new NotificationChannel(CHANNEL,"相机连接",NotificationManager.IMPORTANCE_LOW));
     }
@@ -74,6 +82,7 @@ public final class ReceiverService extends Service implements PhotoFtp.Listener 
             File dir=PhotoStore.folder(this);
             PhotoStore.cleanParts(dir);
             ftp=new PhotoFtp(dir,PhotoFtp.PORT,secret(this),this);
+            ftp.setPin(getSharedPreferences("settings",MODE_PRIVATE).getString(PIN,""));
             received.set(0);
             last=null;
             active=true;
@@ -85,13 +94,18 @@ public final class ReceiverService extends Service implements PhotoFtp.Listener 
     @Override public void onTimeout(int startId,int type){stopSelf();}
     @Override public void onDestroy(){
         active=false;
+        getSharedPreferences("settings",MODE_PRIVATE).unregisterOnSharedPreferenceChangeListener(pinChange);
         if(ftp!=null){ftp.close();ftp=null;}
         clients=0;
         signal(null);
         super.onDestroy();
     }
     @Override public IBinder onBind(Intent intent){return null;}
-    @Override public void connections(int n){clients=active?n:0;signal(null);}
+    @Override public void connections(int n){
+        clients=active?n:0;
+        if(n>0&&error.startsWith("登录未成功"))error="";
+        signal(null);
+    }
     @Override public void problem(String msg){error=msg;signal(null);}
     @Override public synchronized boolean publish(File tmp,String name)throws IOException{
         if(!active)return false;
