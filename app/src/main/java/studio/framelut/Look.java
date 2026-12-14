@@ -1,6 +1,9 @@
 package studio.framelut;
 
 import java.io.*;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+import java.nio.FloatBuffer;
 import java.util.Locale;
 
 /** Immutable sRGB 3D lookup table. The .cube order is red fastest. */
@@ -102,6 +105,31 @@ public final class Look {
         int g=(((a&0xff00)*inv+(b&0xff00)*t+0x8000)>>>8)&0xff00;
         return 0xff000000|rb|g;
     }
+
+    // Independent upload buffers for the monitor, created only when its LUT changes.
+    // OpenGL's x/y/z order already matches the cube's red/green/blue axes.
+    int cubeSize(){return n;}
+    ByteBuffer cubeRgba(){
+        ByteBuffer data=ByteBuffer.allocateDirect(4*n*n*n);
+        if(n>0)for(int p:table)
+            data.put((byte)(p>>>16)).put((byte)(p>>>8)).put((byte)p).put((byte)255);
+        data.flip();
+        return data;
+    }
+    // The input domains and 1/256 interpolation weights are already encoded
+    // in the CPU tables. Export normalized texel centers for GL_LINEAR.
+    FloatBuffer cubeCoordinates(){
+        FloatBuffer data=ByteBuffer.allocateDirect(n==0?0:256*4*4)
+                .order(ByteOrder.nativeOrder()).asFloatBuffer();
+        if(n>0)for(int i=0;i<256;i++){
+            for(int c=0,stride=1;c<3;c++,stride*=n)
+                data.put((index[c][i]/stride+weight[c][i]/256f+0.5f)/n);
+            data.put(1f);
+        }
+        data.flip();
+        return data;
+    }
+
     public void apply(int[] pixels,int length){
         if(n==0)return;
         final int zOffset=n*n;

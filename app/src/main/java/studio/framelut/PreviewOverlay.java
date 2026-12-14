@@ -15,7 +15,7 @@ final class PreviewOverlay {
     private final View divider;
     private final ScrollView strip;
     private final HorizontalScrollView timeline;
-    private final TextView follow,link,ftp,save,rotate,library,level;
+    private final TextView follow,link,ftp,save,rotate,library,level,usb,badge;
     private final ValueAnimator fade=new ValueAnimator();
     private float shown=1f;
     private boolean wide,attached,canSave;
@@ -47,9 +47,17 @@ final class PreviewOverlay {
             if(wide&&ReceiverService.active&&!a.direct.active())a.connectionPanel();else a.direct.open();
         });
         ftp=tool("FTP",R.drawable.ftp_receive,TEXT,a::connectionPanel);
-        save=tool("保存",R.drawable.wide_export,ACCENT,a::export);
+        usb=tool("USB",R.drawable.cable,TEXT,a.monitor::button);
+        save=tool("保存",R.drawable.wide_export,ACCENT,()->{
+            if(a.monitor.showing())a.monitor.latest();else a.export();
+        });
         save.setContentDescription("保存预览");
         tool("更多",R.drawable.wide_more,TEXT,this::more);
+        badge=a.label("",12,OK,true);
+        badge.setGravity(Gravity.CENTER);a.ellipsis(badge);a.pad(badge,10,0);
+        badge.setBackground(a.box(0xdd16191c,16,0));
+        a.action(badge,"监看状态",a.monitor::open);
+        layer.addView(badge);
 
         dock=panel();
         a.pad(dock,6,0);
@@ -94,7 +102,8 @@ final class PreviewOverlay {
     }
     private void more(){
         Panel.Sheet sheet=a.new Sheet("更多");
-        sheet.note(a.photoLabel);
+        if(a.monitor.showing())sheet.note(a.monitor.caption());else sheet.note(a.photoLabel);
+        entry(sheet,"USB 监看",a.monitor::open);
         if(a.current!=null)sheet.note(a.chosen==Look.ORIGINAL?"原图":a.chosen.name+"    ·    强度 "+a.amount+"%");
         entry(sheet,"照片库",()->a.openLibrary(true));
         entry(sheet,"LUT 库",()->a.openLibrary(false));
@@ -119,10 +128,25 @@ final class PreviewOverlay {
         ftp.setText(receiving?"FTP "+ReceiverService.received.get():"FTP");
         ftp.setTextColor(receiving?OK:TEXT);
         ftp.setContentDescription(receiving?"FTP 接收中":"FTP 接收");
-        save.setEnabled(enabled);save.setAlpha(enabled?1f:.45f);
+        boolean watching=a.monitor.showing();
+        usb.setText(a.monitor.active()&&!watching?"监看":"USB");
+        usb.setContentDescription(a.monitor.active()&&!watching?"返回实时监看":"USB 监看");
+        usb.setTextColor(a.monitor.active()?OK:TEXT);
+        save.setText(watching?"回看":"保存");
+        save.setContentDescription(watching?"回看最新照片":"保存预览");
+        boolean clickable=watching?!a.recentViews.isEmpty():enabled;
+        save.setEnabled(clickable);save.setAlpha(clickable?1f:.45f);
+        monitorChanged();
         follow.setText(a.automatic?"● 跟随":"↑ 最新");
         follow.setTextColor(a.automatic?OK:ACCENT);
         follow.setContentDescription(a.automatic?"跟随最新":"回到最新");
+    }
+    void monitorChanged(){
+        badge.setVisibility(a.monitor.showing()?View.VISIBLE:View.GONE);
+        if(a.monitor.showing()){
+            String text=a.monitor.caption();
+            badge.setText(text);badge.setContentDescription(text);
+        }
     }
     private static void detach(View v){
         ViewGroup p=(ViewGroup)v.getParent();
@@ -169,6 +193,10 @@ final class PreviewOverlay {
         dock.setOrientation(wide?LinearLayout.HORIZONTAL:LinearLayout.VERTICAL);
         dock.setGravity(Gravity.CENTER);
         int room=Math.max(0,height-106);
+        FrameLayout.LayoutParams chip=new FrameLayout.LayoutParams(WRAP,a.dp(32),Gravity.TOP|Gravity.CENTER_HORIZONTAL);
+        chip.topMargin=a.dp(wide?14:78);
+        badge.setMaxWidth(a.dp(Math.max(100,width-(wide?200:36))));
+        badge.setLayoutParams(chip);
         if(wide){
             position(actions,Gravity.END|Gravity.TOP,60,room<258?MATCH:258,0,12,12,94);
             position(rail,Gravity.START|Gravity.TOP,74,MATCH,12,12,0,94);
@@ -183,7 +211,7 @@ final class PreviewOverlay {
         for(int i=0;i<actions.getChildCount();i++){
             TextView v=(TextView)actions.getChildAt(i);
             size(v,wide?MATCH:0,wide?0:MATCH,1);
-            int side=wide&&room<166?0:a.dp(21);
+            int side=wide&&room<205?0:a.dp(21);
             android.graphics.drawable.Drawable glyph=v.getCompoundDrawables()[1];
             if(glyph!=null&&glyph.getBounds().width()!=side){
                 glyph.setBounds(0,0,side,side);
@@ -267,5 +295,6 @@ final class PreviewOverlay {
         actions.setTranslationX(wide?edge*a.dp(30):0f);
         actions.setTranslationY(wide?0f:-edge*a.dp(24));
         dock.setTranslationY(edge*a.dp(38));
+        badge.setTranslationY(-edge*a.dp(24));
     }
 }

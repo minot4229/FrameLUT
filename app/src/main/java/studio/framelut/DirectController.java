@@ -137,6 +137,7 @@ final class DirectController {
         button.setContentDescription(button.getText());
     }
     private void start(){
+        if(a.monitor.remote()){a.toast("USB 正在取景并收图，请先停止 USB 监看");return;}
         if(forgetting||active())return;
         CameraLink.Route route=CameraLink.route(a);
         if(route==null){state="请先加入相机的 Wi-Fi，选择保持连接";refresh();return;}

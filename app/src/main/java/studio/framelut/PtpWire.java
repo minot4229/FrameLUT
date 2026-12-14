@@ -14,7 +14,7 @@ import java.util.Arrays;
 import java.util.concurrent.atomic.AtomicLong;
 
 /** PTP/IP transport only. Socket routing, timeouts, access approval and session policy belong to the caller. */
-public final class PtpWire implements Closeable {
+public final class PtpWire implements PtpTransport {
     public interface Pipe extends Closeable {
         InputStream input() throws IOException;
         OutputStream output() throws IOException;
@@ -24,7 +24,7 @@ public final class PtpWire implements Closeable {
         public final int code;
         public final int[] params;
         public final byte[] data;
-        private Result(int code,int[] params,byte[] data){
+        Result(int code,int[] params,byte[] data){
             this.code=code; this.params=params; this.data=data;
         }
     }

@@ -31,15 +31,18 @@ public final class SonyPhotos {
     private static final int PAGE_SIZE=100, MAX_PAGES=10000;
     private static final int LIMIT=64*1024*1024, BLOCK=4*1024*1024;
     private static final long QUIET_MS=800, POLL_MS=1800;
-    private final PtpWire wire;
+    private final PtpTransport wire;
+    private final SonyLive live;
     private final Sink sink;
     private int slot;
     private long cursor;
     private String lastStatus;
 
-    public SonyPhotos(PtpWire wire,Sink sink){
+    public SonyPhotos(PtpWire wire,Sink sink){this(wire,sink,null);}
+    SonyPhotos(PtpTransport wire,Sink sink,SonyLive live){
         this.wire=wire;
         this.sink=sink;
+        this.live=live;
     }
 
     private static long now(){return TimeUnit.NANOSECONDS.toMillis(System.nanoTime());}
@@ -353,9 +356,13 @@ public final class SonyPhotos {
             if(session.code!=OK)throw new IOException("无法打开相机会话，请先退出其他联机应用");
             opened=true;
             negotiate();
-            if(!ops.contains(DATES)||!ops.contains(PAGE)||!ops.contains(READ))
-                throw new IOException("相机未提供遥控读卡功能，请使用 FTP 接收");
             if(ops.contains(GET_PROPERTY))checkDestination();
+            if(!ops.contains(DATES)||!ops.contains(PAGE)||!ops.contains(READ)){
+                if(live==null)throw new IOException("相机未提供遥控读卡功能，请使用 FTP 接收");
+                status("仅取景 · 机身未提供 USB 读卡功能");
+                while(!sink.stopped()){checkStop();live.tick();}
+                return;
+            }
             status("正在建立卡槽 "+slot+" 的照片基线");
             Selection selection=new Selection(lastOnly);
             long events=wire.eventCounter();
@@ -363,16 +370,19 @@ public final class SonyPhotos {
             String idle="卡槽 "+slot+" 已就绪，等待拍摄";
             status(idle);
             while(!sink.stopped()){
-                long deadline=now()+(selection.waiting()?QUIET_MS:POLL_MS);
+                long deadline=now()+(selection.waiting()?QUIET_MS:live==null?POLL_MS:1100);
+                long maxWait=now()+POLL_MS;
                 for(;;){
                     checkStop();
                     long current=wire.eventCounter();
                     if(current!=events){
                         events=current;
-                        deadline=now()+QUIET_MS;
+                        deadline=live==null?now()+QUIET_MS:Math.min(maxWait,now()+QUIET_MS);
                     }
                     if(now()>=deadline)break;
-                    Thread.sleep(100);
+                    // The USB PTP session is serial. Finish each preview request before
+                    // reading the card and let downloads preempt the next live frame.
+                    if(live!=null)live.tick();else Thread.sleep(100);
                 }
                 scan(selection,false);
                 if(selection.oversized)status("已跳过超过 64 MB 的照片");
@@ -386,15 +396,15 @@ public final class SonyPhotos {
                 }
             }
         }catch(Cancelled ignored){
-            // A user stop between reads should not look like a connection failure.
-            opened=false;
+            // USB can finish a session between reads. The Wi-Fi link closes on cancel.
+            opened=opened&&live!=null;
         }catch(InterruptedException e){
             opened=false;
             throw e;
         }catch(SocketTimeoutException e){
             throw new IOException("相机响应超时，请退出菜单或回放后重连",e);
         }finally{
-            if(opened&&!sink.stopped()&&!Thread.currentThread().isInterrupted()){
+            if(opened&&(live!=null||!sink.stopped())&&!Thread.currentThread().isInterrupted()){
                 try{wire.request(0x1003,null,0);}catch(IOException ignored){}
             }
             wire.close();

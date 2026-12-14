@@ -44,6 +44,7 @@ public final class MainActivity extends Panel implements ReceiverService.Ui,Phot
     TextView status,strengthValue,emptyConnect;
     String photoLabel="尚无照片";
     DirectController direct;
+    CableMonitor monitor;
     FrameLayout viewBox;
     PhotoView plane;
     SeekBar slider;
@@ -101,6 +102,7 @@ public final class MainActivity extends Panel implements ReceiverService.Ui,Phot
         for(Look l:looks)if(l.id.equals(restoreId))chosen=l;
         library=new LibraryData(this);
         direct=new DirectController(this);
+        monitor=new CableMonitor(this);
         buildScreen();
         fillLookBar();
         fillHistory();
@@ -116,11 +118,13 @@ public final class MainActivity extends Panel implements ReceiverService.Ui,Phot
         updated(f!=null&&f.exists()&&!f.equals(lastSeen)?f:null);
     }
     @Override protected void onStop(){
+        monitor.stop();
         if(ReceiverService.screen==this)ReceiverService.screen=null;
         if(direct.active())direct.disconnect("应用已退到后台，请重新连接");
         super.onStop();
     }
     @Override protected void onDestroy(){
+        monitor.destroy();
         closed=true;loadSeq++;renderSeq++;thumbSeq++;historySeq++;
         direct.close();
         if(manager!=null)manager.dismiss();
@@ -128,6 +132,10 @@ public final class MainActivity extends Panel implements ReceiverService.Ui,Phot
         main.removeCallbacksAndMessages(null);
         io.shutdown();colors.shutdownNow();thumbs.shutdownNow();
         super.onDestroy();
+    }
+    @Override public void onRequestPermissionsResult(int code,String[] permissions,int[] results){
+        super.onRequestPermissionsResult(code,permissions,results);
+        if(code==CableMonitor.CAMERA_REQUEST)monitor.permission(results.length>0&&results[0]==PackageManager.PERMISSION_GRANTED);
     }
     void post(Runnable r){if(!closed)main.post(()->{if(!closed)r.run();});}
 
@@ -162,7 +170,7 @@ public final class MainActivity extends Panel implements ReceiverService.Ui,Phot
         strengthValue.setGravity(Gravity.CENTER_VERTICAL|Gravity.END);
         slider.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){
             public void onProgressChanged(SeekBar s,int p,boolean user){
-                amount=p;strengthValue.setText(p+"%");plane.amount(p);
+                amount=p;strengthValue.setText(p+"%");plane.amount(p);monitor.grade();
                 prefs.edit().putInt("amount",amount).apply();
             }
             public void onStartTrackingTouch(SeekBar s){}
@@ -227,7 +235,7 @@ public final class MainActivity extends Panel implements ReceiverService.Ui,Phot
         overlay.setVisible(!immersed,true);
     }
     @Override public boolean slideControls(float distance,boolean release){
-        if(current==null)return false;
+        if(current==null&&!monitor.showing())return false;
         if(release){
             if(distance>=dp(14))immersed=!immersed;
             overlay.setVisible(!immersed,true);
@@ -406,11 +414,13 @@ public final class MainActivity extends Panel implements ReceiverService.Ui,Phot
     }
     void review(File file){
         if(!file.isFile()){toast("照片已从缓存移除");dataChanged();return;}
+        monitor.review();
         automatic=false;main.removeCallbacks(scheduledPreview);pending=null;
         showFile(file,true,false);refreshState();
     }
     void guide(){
         Sheet d=new Sheet("看片操作");
+        d.note("户外用一根 USB-C 线接相机，机身选「遥控拍摄/传输」和「仅拍摄装置」。点「USB → 取景并收图」，授权后等待卡槽就绪。机内 USB 流式传输只适合视频。");
         d.note("轻点照片或上下轻扫，隐藏或唤回悬浮工具。双击或双指缩放，放大后可拖动。");
         d.note("竖屏顶部是操作栏，底部可选照片、切换 LUT 和调强度。横屏时照片条在左侧，操作栏在右侧。");
         d.note("点「横屏」或「竖屏」固定方向，长按恢复跟随手机传感器。系统自动旋转关闭时仍可四向转屏。");
@@ -429,7 +439,7 @@ public final class MainActivity extends Panel implements ReceiverService.Ui,Phot
         d.show();
     }
     void clearRecent(){
-        if(ReceiverService.active||direct.active()){toast("请先断开相机或停止接收");return;}
+        if(ReceiverService.active||direct.active()||monitor.active()){toast("请先结束监看、断开相机或停止接收");return;}
         main.removeCallbacks(scheduledPreview);pending=null;
         loadSeq++;renderSeq++;thumbSeq++;historySeq++;
         current=null;original=null;rendered=null;lastSeen=null;ReceiverService.last=null;
@@ -441,6 +451,7 @@ public final class MainActivity extends Panel implements ReceiverService.Ui,Phot
         fillLookBar();fillHistory();refreshState();
     }
     void onDirectPhoto(File file){
+        monitor.photoReceived();
         LibraryData.received(this,file,"相机直连");
         main.removeCallbacks(scheduledPreview);pending=null;
         main.removeCallbacks(scheduledHistory);fillHistory();
@@ -456,8 +467,8 @@ public final class MainActivity extends Panel implements ReceiverService.Ui,Phot
         boolean canSave=original!=null&&!waiting&&!busy&&rendered!=null;
         overlay.updateActions(canSave);
         String state=waiting?"正在载入…":busy?"正在调色…":pending!=null?"已收到 "+count+" 张":!ReceiverService.error.isEmpty()&&on?ReceiverService.error:"";
-        status.setText(state);status.setVisibility(state.isEmpty()?View.GONE:View.VISIBLE);
-        if(on||live)getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        status.setText(state);status.setVisibility(state.isEmpty()||monitor.showing()?View.GONE:View.VISIBLE);
+        if(on||live||monitor.active())getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         else getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         if(connection!=null){
             serviceButton.setText(on?"停止接收":"开始接收");serviceButton.setContentDescription(serviceButton.getText());
@@ -470,6 +481,7 @@ public final class MainActivity extends Panel implements ReceiverService.Ui,Phot
     }
     @Override public void updated(File f){
         if(f!=null){
+            monitor.photoReceived();
             lastSeen=f;
             main.removeCallbacks(scheduledHistory);
             main.postDelayed(scheduledHistory,250);
@@ -607,6 +619,7 @@ public final class MainActivity extends Panel implements ReceiverService.Ui,Phot
         });
     }
     void markLooks(){
+        monitor.grade();
         for(Map.Entry<String,View> entry:lookItems.entrySet()){
             boolean on=entry.getKey().equals(chosen.id);
             LinearLayout item=(LinearLayout)entry.getValue();

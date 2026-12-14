@@ -163,7 +163,55 @@ public final class SonyPhotosTest {
         invalid(()->SonyPhotos.verifyJpeg(new byte[]{-1,-40,10,12,-1}));
         invalid(()->SonyPhotos.verifyJpeg(new byte[0]));
     }
+    private static void wiredSession()throws Exception{
+        // The still and the preview use different object handles and must never share the sink.
+        class Session implements SonyPhotos.Sink,SonyLive.Sink,PtpTransport {
+            int polls,previews,reads;
+            boolean done,closed,sessionClosed;
+            final long deadline=System.nanoTime()+8000000000L;
+            final byte[] still={-1,-40,-1,1,2,3,-1,-39};
+            public void status(String s){}
+            public boolean stopped(){return done||System.nanoTime()>deadline;}
+            public boolean accepting(){return true;}
+            public void frame(byte[] d,int off,int n){check(n==6&&d[3]==99,"preview mix-up");previews++;}
+            public void noFrame(String error){throw new AssertionError(error);}
+            public void received(String name,byte[] data){
+                check(name.endsWith("PHOTO3.JPG")&&Arrays.equals(still,data),"did not deliver final JPEG");
+                done=true;
+            }
+            public void close(){closed=true;}
+            public long eventCounter(){return 0;}
+            public PtpWire.Result request(int op,byte[] tx,int max,int...args){
+                check(tx==null&&!closed,"unexpected upload or closed session");
+                byte[] value=new byte[0];
+                switch(op){
+                    case 0x1001:
+                        ByteBuffer b=buffer().putShort((short)100).putInt(0x11).putShort((short)1)
+                            .put((byte)0).putShort((short)0).putInt(5);
+                        for(int code:new int[]{0x9201,0x9202,0x923b,0x923c,0x923d})b.putShort((short)code);
+                        value=bytes(b.put(new byte[17]));break;
+                    case 0x1002:case 0x9201:case 0x1008:break;
+                    case 0x9202:value=bytes(buffer().putShort((short)300).putInt(1).putShort((short)0xd215).putInt(0));break;
+                    case 0x1009:value=new byte[]{-1,-40,-1,99,-1,-39};break;
+                    case 0x923b:value=bytes(buffer().putInt(1).putLong(T));break;
+                    case 0x923c:
+                        value=polls++==0?page(record(1,T,0,8)):
+                            page(record(1,T,0,8),record(2,T+5000,5,8),record(3,T+5100,5,8));break;
+                    case 0x923d:check(args[0]==3,"read an old photo");value=still;reads++;break;
+                    case 0x1003:sessionClosed=true;break;
+                    default:throw new AssertionError(op);
+                }
+                check(value.length<=max,"wire limit");
+                return new PtpWire.Result(0x2001,new int[0],value);
+            }
+        }
+        Session s=new Session();
+        new SonyPhotos(s,s,new SonyLive(s,s)).watch(1,true);
+        check(s.done&&s.previews>1&&s.reads==1&&s.closed&&s.sessionClosed,"interleaving or close");
+        System.out.println("PASS: one Sony USB session, preview + final burst JPEG + session close");
+    }
     public static void main(String[] args)throws Exception{
+        wiredSession();
         capabilities();destination();parsing();bursts();lateJpeg();chunks();
         System.out.println("PASS: Sony Remote destination, metadata, bounds, baseline, bursts, late JPEG and chunks");
     }

@@ -45,6 +45,27 @@
 
 从 0.3.3 开始，预览窗口在横竖屏下都隐藏系统状态栏，并请求 Android 使用 [JUMPCUT](https://developer.android.com/reference/android/view/WindowManager.LayoutParams#ROTATION_ANIMATION_JUMPCUT) 直接换向。系统判断手机姿态的时间独立于画面切换，弹窗覆盖时仍可能出现系统转屏动画。两个方向的悬浮工具完整过渡都为 115 毫秒，轻扫松手后按剩余距离缩短。不修改手机的全局动画倍率。
 
+## 一根 USB-C 线外拍（0.4.0 实验功能）
+
+| 相机连接模式 | 手机功能 | 限制 |
+| --- | --- | --- |
+| 遥控拍摄/传输 | Sony Remote 实时取景、实时 LUT、新 JPEG 收图共用 USB | 取景尺寸由相机决定，读卡和收图时画面可能短暂停顿。A7M5 单线实拍待验证 |
+| USB 流式传输 | UVC 视频监看、实时 LUT，可选择目标画质 | A7M5 强制视频模式，停用遥控和 FTP。不能在这个模式下同时用该机传静态照片 |
+
+### 拍照片选「遥控拍摄/传输」
+
+1. 保持机身照片模式，拍 JPEG 或 RAW + JPEG。「网络 → 连接/遥控拍摄 → 遥控拍摄设置 → 静态影像保存目的地」选「仅拍摄装置」。如果已连接 Wi-Fi 遥控，请先断开。无需热点或路由器。
+2. 在一加上开启 OTG，用支持数据传输的 USB-C 线把手机直连相机 PORT 1。在机身选择「遥控拍摄/传输」。若没有选择页，可先到「设置 → USB → USB 连接模式 (PORT1)」选「连接时选择」再插线。参见索尼的 [USB 连接模式说明](https://helpguide.sony.net/ilc/2540/v1/zh-cn/contents/251h_usb_connection.html) 和 [遥控拍摄功能](https://helpguide.sony.net/ilc/2540/v1/zh-cn/contents/0903_pc_remote_function.html)。
+3. 在 FrameLUT 点「USB」，检查 JPEG 卡槽和连拍选项，点「取景并收图」并允许使用该 USB 设备。如果面板已打开，插线后点「重新检测」。应用只读卡上已完成的照片，不代替机身确认写入。若显示「仅取景」，表示相机没有声明所需的 USB 读卡能力。
+4. 等上方状态变成「已就绪」后用机身拍一张。新照片出现在缩略图条，监看继续。点缩略图或「回看」看静态照片，点「监看」回到实时画面。查看照片期间暂停 USB 取景请求，仍会收图。连拍默认只下载一组中最后一张 JPEG。
+5. 轻点或上下轻扫隐藏工具。左右滑切换 LUT，拖动强度，按住看原色。取景和回看共用当前 LUT 和强度，文件写入保持相机原色。结束时点状态条或「USB → 停止监看」，等机身写卡完成再拔线。切到后台会结束监看。
+
+### 纯视频选「USB 流式传输」
+
+- 选 [USB 流式传输](https://helpguide.sony.net/ilc/2540/v1/zh-cn/contents/211h_usb_streaming.html) 后，在「USB」中选目标高度，点「开始 USB 视频」，允许相机和 USB 设备权限。只取视频画面，不录音、不录制。只协商设备声明的 MJPEG 或非压缩视频模式，优先约 30 fps。720p、1080p、1440p 是 UVC 偏好，不是对取景或实际分辨率的保证。
+- 状态条显示实际输入高度及近期每秒取得的帧数。点开可看宽高、收图数和状态。无相机时用「USB → 用动态色卡测试 LUT」检查手机渲染。测试色卡帧率与机身输出无关。监看按 SDR 处理，使用与输入色彩相符的 LUT。
+- 视频输入和无线收图独立运行，支持其他来源的 UVC 视频与无线相机并用。A7M5 自身的机内 USB 串流与该机无线遥控互斥。单线拍照让 USB 直接承载原有收图逻辑。
+
 ## Sony α7 V / A7M5 外拍直连（0.2.1）
 
 **先把相机「网络 → 连接/遥控拍摄 → 遥控拍摄设置 → 静态影像保存目的地」设为「仅拍摄装置」。** 使用 JPEG 或 RAW & JPEG，确认存储卡能正常写入，记下 JPEG 所在卡槽。参见索尼的[遥控拍摄设置](https://helpguide.sony.net/ilc/2540/v1/zh-cn/contents/201h_remote_shoot_setting.html)。
@@ -106,7 +127,7 @@
 
 ## 本地构建
 
-可在 Android Studio 打开仓库，使用 JDK 17、Android SDK 35、AGP 8.7.3 和 Gradle 8.9。直连通过 JSch 2.28.9 建立 SSH 会话。手动构建脚本首次从 Maven Central 下载并校验 JAR 的 SHA-256，支持 Windows 上的便携工具，无需全局安装 Gradle。第三方许可见 app/src/main/assets/licenses。
+可在 Android Studio 打开仓库，使用 JDK 17、Android SDK 35、AGP 8.7.3 和 Gradle 8.9。无线直连通过 JSch 2.28.9 建立 SSH 会话。USB PTP 通过 Android USB Host 读写，视频通过 UVCAndroid 1.0.13 接入，实时 LUT 需要 OpenGL ES 3 和外部纹理扩展。手动构建脚本首次从 Maven Central 下载并校验 JAR 和 AAR 的 SHA-256，支持 Windows 上的便携工具，无需全局安装 Gradle。第三方许可见 app/src/main/assets/licenses 和 app/src/main/assets/uvc-notices.txt。
 
 将已解压的工具放到仓库旁的 .android-tools 目录，或给 PowerShell 脚本传入 -ToolHome 指定其他工具目录。目录内需有 jdk/bin、platform-35/android.jar、build-35/aapt2.exe 和 platform-tools/adb.exe。
 
@@ -146,6 +167,7 @@
 | 0.3.2 传感器跟随 | 系统自动旋转关闭时，机主实测横竖转动可自动切换。点按可固定方向，长按恢复四向传感器模式，系统自动旋转仍为关闭 |
 | 0.3.3 快速切换 | 预览窗口报告 FULLSCREEN 和 JUMPCUT，横屏短滑 52 像素收起、55 像素唤回，预览维持 2316 × 1080。点按和长按后可回到传感器模式 |
 | 0.3.4 竖屏悬浮工具 | 竖屏上滑 57 像素收起，下滑 60 像素唤回，预览维持 1080 × 2316。照片库、LUT 库和更多均可打开并返回。横竖屏往返保留所选照片、LUT 和强度，长按可恢复传感器跟随 |
+| 0.4.0 实时 LUT | 本机动态色卡 1280 × 720 约 30 fps。银盐、按住看原色、松手还原经色块采样验证。横竖屏、轻扫、回看再返回监看、停止均通过。单线取景与连拍末张由模拟会话覆盖，待接 A7M5 实测 |
 
 使用 `tests\TestCard.ps1` 和 `tests\TestCard.ps1 -Burst` 在 build/cards 下生成两组色卡。用 FTP 客户端按编号顺序上传，前一组用 EPSV，后一组用 PASV。合成测试通过 ADB 临时转发控制和被动数据端口。相机实拍阶段已撤销这些转发，直接使用局域网。验证只检查手机控件上的状态信息，仓库没有实拍照片、连接地址或密码。
 
