@@ -4,8 +4,8 @@ $bin=Join-Path $ToolHome 'jdk\bin'
 $out=Join-Path $PSScriptRoot 'build\tests'
 $src=Join-Path $PSScriptRoot 'app\src\main\java\studio\framelut'
 New-Item -ItemType Directory -Path $out -Force | Out-Null
-$classes = 'Look','PhotoFtp','PtpWire','SonyPhotos','CameraAccount' | ForEach-Object { "$src\$_.java" }
-$tests = 'CoreTest','PtpWireTest','SonyPhotosTest','CameraAccountTest'
+$classes = 'Look','PhotoFtp','PtpWire','SonyPhotos','CameraAccount','LibraryOrder' | ForEach-Object { "$src\$_.java" }
+$tests = 'CoreTest','PtpWireTest','SonyPhotosTest','CameraAccountTest','LibraryOrderTest'
 $sources = $tests | ForEach-Object { "$PSScriptRoot\tests\$_.java" }
 & "$bin\javac.exe" -encoding UTF-8 -d $out @classes @sources
 if ($LASTEXITCODE -ne 0) {throw 'Test compilation failed'}

@@ -28,6 +28,9 @@ final class LandscapeOverlay {
         follow=a.add(rail,a.label("",12,OK,true),MATCH,40,0);
         follow.setGravity(Gravity.CENTER);
         a.action(follow,"跟随最新",a.follow::performClick);
+        TextView photos=a.add(rail,a.label("照片库",12,TEXT,true),MATCH,36,0);
+        photos.setGravity(Gravity.CENTER);
+        a.action(photos,"照片库",()->a.openLibrary(true));
         strip=a.add(rail,new ScrollView(a),MATCH,0,1);
         strip.setVerticalScrollBarEnabled(false);
         strip.setOverScrollMode(View.OVER_SCROLL_NEVER);
@@ -47,9 +50,9 @@ final class LandscapeOverlay {
 
         dock=panel(false,Gravity.START|Gravity.BOTTOM,MATCH,74,12,0,12,10);
         a.pad(dock,6,0);
-        TextView plus=a.add(dock,a.label("＋",22,TEXT,false),42,50,0);
+        TextView plus=a.add(dock,a.label("LUT 库",12,ACCENT,true),60,50,0);
         plus.setGravity(Gravity.CENTER);
-        a.action(plus,"导入 LUT",()->a.pick(MainActivity.PICK_LUT));
+        a.action(plus,"LUT 库",()->a.openLibrary(false));
         View line=a.add(dock,new View(a),1,38,0);
         line.setBackgroundColor(0x36ffffff);
         meter=a.add(dock,a.group(true),215,MATCH,0);
@@ -82,6 +85,8 @@ final class LandscapeOverlay {
     private void more(){
         Panel.Sheet sheet=a.new Sheet("更多");
         sheet.note(a.filename.getText().toString());
+        entry(sheet,"照片库",()->a.openLibrary(true));
+        entry(sheet,"LUT 库",()->a.openLibrary(false));
         entry(sheet,"打开照片",()->a.pick(MainActivity.PICK_PHOTO));
         entry(sheet,"导入 LUT",()->a.pick(MainActivity.PICK_LUT));
         entry(sheet,a.direct.active()?"相机直连 · "+a.direct.state:"相机直连",a.direct::open);

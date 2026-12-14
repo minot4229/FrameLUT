@@ -118,6 +118,7 @@ public final class ReceiverService extends Service implements PhotoFtp.Listener 
         if(!active)return false;
         try{
             last=PhotoStore.publish(tmp,name);
+            LibraryData.received(this,last,"FTP");
             error="";received.incrementAndGet();signal(last);return true;
         }catch(IOException e){return false;}
     }
