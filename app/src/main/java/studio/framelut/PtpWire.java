@@ -131,6 +131,8 @@ public final class PtpWire implements Closeable {
                 // Property changes (notably Sony C203) can arrive continually while focusing.
                 switch(code){
                     case 0x4002: // ObjectAdded
+                    case 0x400d: // CaptureComplete
+                    case 0xc240: // Contents changed, may also be a deletion
                     case 0xc201: // Sony ObjectAdded
                     case 0xc206: // Sony CapturedEvent
                     case 0xc20d: // Sony ContentsTransferEvent

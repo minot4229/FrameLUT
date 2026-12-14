@@ -26,12 +26,12 @@ public final class SonyPhotosTest {
     private static void capabilities()throws IOException{
         ByteBuffer info=buffer();
         info.putShort((short)100).putInt(0x11).putShort((short)1).put((byte)0).putShort((short)0);
-        int[] ops={0x9201,0x9202,0x923b,0x923c,0x923d};
+        int[] ops={0x9201,0x9202,0x923b,0x923c,0x923d,0x9251};
         info.putInt(ops.length);
         for(int opcode:ops)info.putShort((short)opcode);
         info.put(new byte[16]).put((byte)5).put("Sony\0".getBytes(StandardCharsets.UTF_16LE));
         Set<Integer> supported=SonyPhotos.operations(bytes(info));
-        check(supported.contains(0x923b)&&supported.contains(0x923d),"missing operations");
+        check(supported.contains(0x923b)&&supported.contains(0x923d)&&supported.contains(0x9251),"missing operations");
         invalid(()->SonyPhotos.operations(new byte[7]));
         check(!SonyPhotos.ready(new byte[0]),"empty negotiation");
         check(!SonyPhotos.ready(bytes(buffer().putShort((short)300).putInt(0).putInt(0))),"empty lists");
@@ -43,6 +43,25 @@ public final class SonyPhotosTest {
         check(SonyPhotos.checkDates(dates)==2,"date list");
         invalid(()->SonyPhotos.checkDates(Arrays.copyOf(dates,dates.length-1)));
         invalid(()->SonyPhotos.checkDates(bytes(buffer().putInt(Integer.MAX_VALUE))));
+    }
+
+    private static void destination(){
+        ByteBuffer prop=buffer().putShort((short)0xd222).putShort((short)4)
+                .put((byte)1).put((byte)1).putShort((short)0x11).putShort((short)0x10).put((byte)0);
+        check(!SonyPhotos.savesToHost(0x2001,bytes(prop)),"card only, default is both");
+        prop.putShort(6,(short)0x10).putShort(8,(short)0x01);
+        check(SonyPhotos.savesToHost(0x2001,bytes(prop)),"host only");
+        byte[] both=bytes(prop.putShort(8,(short)0x11));
+        check(SonyPhotos.savesToHost(0x2001,both),"host and card");
+        for(int n=0;n<both.length;n++)
+            check(!SonyPhotos.savesToHost(0x2001,Arrays.copyOf(both,n)),"truncated destination");
+        for(int code:new int[]{0x2005,0x2019,0x2002})
+            check(!SonyPhotos.savesToHost(code,both),"unavailable destination");
+        check(!SonyPhotos.savesToHost(0x2001,bytes(prop.putShort(8,(short)0x101))),"unknown destination");
+        prop.putShort(8,(short)0x11).putShort(2,(short)6);
+        check(!SonyPhotos.savesToHost(0x2001,bytes(prop)),"unknown property type");
+        prop.putShort(2,(short)4).putShort(0,(short)0xd215);
+        check(!SonyPhotos.savesToHost(0x2001,bytes(prop)),"different property");
     }
 
     private static void file(ByteBuffer b,int id,String path,int format,long length,boolean av){
@@ -117,6 +136,18 @@ public final class SonyPhotosTest {
         List<SonyPhotos.Shot> separated=fallback.take(1000);
         check(separated.size()==2&&separated.get(0).content==22&&separated.get(1).content==23,"ungrouped time gap");
     }
+    private static void lateJpeg()throws IOException{
+        SonyPhotos.Selection selection=new SonyPhotos.Selection(false);
+        selection.accept(SonyPhotos.parsePage(page(record(30,T,0,0))),true,0);
+        selection.accept(SonyPhotos.parsePage(page(record(30,T,0,5000),record(31,T,0,0))),false,1000);
+        check(selection.take(1000).isEmpty()&&selection.missing,"ignore baseline and wait for JPEG");
+        SonyPhotos.Page ready=SonyPhotos.parsePage(page(record(30,T,0,5000),record(31,T,0,5000)));
+        selection.accept(ready,false,2000);
+        List<SonyPhotos.Shot> shots=selection.take(2000);
+        check(shots.size()==1&&shots.get(0).content==31,"new JPEG on existing RAW entry");
+        selection.accept(ready,false,3000);
+        check(selection.take(3000).isEmpty(),"late JPEG delivered only once");
+    }
     private static void chunks()throws IOException{
         int block=4*1024*1024;
         SonyPhotos.Shot s=SonyPhotos.parsePage(page(record(7,T,0,block+2))).entries.get(0);
@@ -133,7 +164,7 @@ public final class SonyPhotosTest {
         invalid(()->SonyPhotos.verifyJpeg(new byte[0]));
     }
     public static void main(String[] args)throws Exception{
-        capabilities();parsing();bursts();chunks();
-        System.out.println("PASS: Sony Remote metadata, bounds, baseline, burst selection and chunk framing");
+        capabilities();destination();parsing();bursts();lateJpeg();chunks();
+        System.out.println("PASS: Sony Remote destination, metadata, bounds, baseline, bursts, late JPEG and chunks");
     }
 }

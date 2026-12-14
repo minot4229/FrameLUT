@@ -27,9 +27,10 @@ public final class SonyPhotos {
 
     private static final int OK=0x2001, BUSY=0x2019;
     private static final int DATES=0x923b, PAGE=0x923c, READ=0x923d;
+    private static final int GET_PROPERTY=0x9251, DESTINATION=0xd222;
     private static final int PAGE_SIZE=100, MAX_PAGES=10000;
     private static final int LIMIT=64*1024*1024, BLOCK=4*1024*1024;
-    private static final long QUIET_MS=800;
+    private static final long QUIET_MS=800, POLL_MS=1800;
     private final PtpWire wire;
     private final Sink sink;
     private int slot;
@@ -146,6 +147,24 @@ public final class SonyPhotos {
         read(0x9201,65536,3,0,0);
     }
 
+    // 0x9251 returns one descriptor: code, type, flags, default, current, form.
+    static boolean savesToHost(int result,byte[] data){
+        if(result!=OK||data.length<11)return false;
+        ByteBuffer b=ByteBuffer.wrap(data).order(ByteOrder.LITTLE_ENDIAN);
+        if((b.getShort(0)&65535)!=DESTINATION||b.getShort(2)!=4)return false; // UINT16
+        int current=b.getShort(8)&65535;
+        return current==0x01||current==0x11;
+    }
+
+    private void checkDestination()throws IOException,InterruptedException{
+        checkStop();
+        // This client reads the card only. It cannot drain a separate host queue.
+        // Optional query: no retries or fallback writes for busy/unsupported cameras.
+        PtpWire.Result r=wire.request(GET_PROPERTY,null,65536,DESTINATION);
+        if(savesToHost(r.code,r.data))
+            throw new IOException("请把遥控拍摄设置里的静态影像保存目的地改为『仅拍摄装置』后重连");
+    }
+
     static int checkDates(byte[] data)throws IOException{
         Fields f=new Fields(data);
         int n=f.count(1000000);
@@ -236,9 +255,13 @@ public final class SonyPhotos {
             for(Shot s:page.entries){
                 if(s.time<newest)continue;
                 if(s.time>newest){newest=s.time;atNewest.clear();}
+                // An in-progress RAW+JPEG shot may initially publish just its RAW.
+                if(!baseline&&s.name==null){
+                    if(!atNewest.contains(s.content))missing=true;
+                    continue;
+                }
                 if(!atNewest.add(s.content)||baseline)continue;
                 if(s.bytes<0){oversized=true;continue;}
-                if(s.name==null){missing=true;continue;}
                 if(lastOnly){
                     if(pending!=null&&!sameBurst(pending,s))ready.add(pending);
                     pending=s;
@@ -268,16 +291,17 @@ public final class SonyPhotos {
             if(selection.newest>=0)throw new IOException("卡内目录已变更，请重新连接");
             return;
         }
-        long start=now();
+        long start=now(),after=cursor;
         for(int pageNo=0;pageNo<MAX_PAGES;pageNo++){
             if(now()-start>120000)throw new IOException("读取目录超时，请检查存储卡或改用 FTP");
-            Page page=parsePage(read(PAGE,8*1024*1024,(int)cursor,(int)(cursor>>>32),PAGE_SIZE,slot,0));
+            Page page=parsePage(read(PAGE,8*1024*1024,(int)after,(int)(after>>>32),PAGE_SIZE,slot,0));
             selection.accept(page,baseline,now());
-            // Keep the partial tail's original cursor so that additions with equal
-            // timestamps can still be seen. Skip duplicates in Selection.
+            // Revisit the last nonempty page even if it was exactly full. Its last
+            // entry may gain a JPEG without a new timestamp or content ID.
+            if(page.count>0)cursor=after;
             if(page.count<PAGE_SIZE)return;
-            if(page.end<=cursor)throw new IOException("相机目录分页停滞，请重新连接");
-            cursor=page.end;
+            if(page.end<=after)throw new IOException("相机目录分页停滞，请重新连接");
+            after=page.end;
         }
         throw new IOException("目录超过扫描上限，请改用 FTP");
     }
@@ -331,20 +355,25 @@ public final class SonyPhotos {
             negotiate();
             if(!ops.contains(DATES)||!ops.contains(PAGE)||!ops.contains(READ))
                 throw new IOException("相机未提供遥控读卡功能，请使用 FTP 接收");
+            if(ops.contains(GET_PROPERTY))checkDestination();
             status("正在建立卡槽 "+slot+" 的照片基线");
             Selection selection=new Selection(lastOnly);
+            long events=wire.eventCounter();
             scan(selection,true);
             String idle="卡槽 "+slot+" 已就绪，等待拍摄";
             status(idle);
             while(!sink.stopped()){
-                long events=wire.eventCounter();
-                long start=now();
-                long delay=selection.waiting()?300:950;
-                do{
+                long deadline=now()+(selection.waiting()?QUIET_MS:POLL_MS);
+                for(;;){
                     checkStop();
+                    long current=wire.eventCounter();
+                    if(current!=events){
+                        events=current;
+                        deadline=now()+QUIET_MS;
+                    }
+                    if(now()>=deadline)break;
                     Thread.sleep(100);
-                    if(now()-start>=300&&wire.eventCounter()!=events)break;
-                }while(now()-start<delay);
+                }
                 scan(selection,false);
                 if(selection.oversized)status("已跳过超过 64 MB 的照片");
                 else if(selection.missing)status("未找到新 JPEG，请检查相机格式");
@@ -358,10 +387,14 @@ public final class SonyPhotos {
             }
         }catch(Cancelled ignored){
             // A user stop between reads should not look like a connection failure.
+            opened=false;
+        }catch(InterruptedException e){
+            opened=false;
+            throw e;
         }catch(SocketTimeoutException e){
             throw new IOException("相机响应超时，请退出菜单或回放后重连",e);
         }finally{
-            if(opened){
+            if(opened&&!sink.stopped()&&!Thread.currentThread().isInterrupted()){
                 try{wire.request(0x1003,null,0);}catch(IOException ignored){}
             }
             wire.close();

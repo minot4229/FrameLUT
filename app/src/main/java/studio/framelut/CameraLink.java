@@ -97,6 +97,7 @@ final class CameraLink implements Closeable, PtpWire.Factory {
                 public Socket createSocket(String host,int port)throws IOException{
                     if(closed.get()||!route.host().equals(host)||port!=22)throw new IOException("连接已取消");
                     Socket next=new Socket();socket=next;
+                    if(closed.get()){next.close();throw new IOException("连接已取消");}
                     route.network.bindSocket(next);
                     next.connect(new InetSocketAddress(route.address,port),6500);
                     next.setTcpNoDelay(true);
