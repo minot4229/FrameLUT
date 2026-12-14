@@ -82,6 +82,70 @@ final class CableMonitor {
     private void note(Panel.Sheet dialog,String text){
         a.add(dialog.body,a.label(text,13,TEXT,true),MATCH,WRAP,0);
     }
+    // Android may take a few seconds to negotiate the host role when a C-to-C
+    // cable is inserted. Refresh the device area without replacing the sheet.
+    private final class UsbList implements Runnable {
+        final Panel.Sheet dialog;
+        final LinearLayout rows;
+        final boolean driver=UvcInput.installed();
+        String lastKey;
+        UsbList(Panel.Sheet d){
+            dialog=d;rows=a.add(d.body,a.group(true),MATCH,WRAP,0);
+        }
+        public void run(){
+            if(a.closed||sheet!=dialog||!dialog.isShowing())return;
+            update();a.main.postDelayed(this,1000);
+        }
+        void line(String text,int color){
+            TextView label=a.add(rows,a.label(text,13,color,false),MATCH,WRAP,0);
+            a.pad(label,0,4);
+        }
+        String describe(UsbDevice d){
+            String id=String.format(java.util.Locale.ROOT,"%04X:%04X",d.getVendorId(),d.getProductId());
+            java.util.Set<String> classes=new java.util.LinkedHashSet<>();
+            for(int i=0;i<d.getInterfaceCount()&&i<128;i++){
+                UsbInterface it=d.getInterface(i);
+                classes.add(it.getInterfaceClass()+"/"+it.getInterfaceSubclass());
+            }
+            return id+"  ·  接口 "+android.text.TextUtils.join("  ",classes);
+        }
+        void update(){
+            java.util.Map<String,UsbDevice> devices;
+            try{devices=usb==null?java.util.Collections.emptyMap():usb.getDeviceList();}
+            catch(SecurityException denied){
+                rows.removeAllViews();line("系统未允许列出 USB 设备",ACCENT);lastKey=null;return;
+            }
+            StringBuilder signature=new StringBuilder();
+            for(UsbDevice d:devices.values())signature.append(d.getDeviceId()).append(describe(d));
+            String key=signature.toString();
+            if(key.equals(lastKey))return;
+            lastKey=key;rows.removeAllViews();
+            if(devices.isEmpty()){
+                line("Android 报告 0 台 USB 设备  ·  等待插线",ACCENT);
+                line("先拔线，在手机设置中搜索并开启 OTG。相机开机，连接 PORT 1。检测到设备后这里会自动更新。",MUTED);
+                return;
+            }
+            for(UsbDevice d:devices.values()){
+                boolean sony=UsbPtp.supports(d),video=UvcInput.supported(d);
+                line("Android 已识别  ·  "+describe(d),MUTED);
+                if(!sony&&!video){
+                    if(d.getVendorId()==0x054c&&d.getProductId()==0x0f50)
+                        line("相机当前是 MTP，请改选「遥控拍摄/传输」。",ACCENT);
+                    else line("未找到兼容的 Sony Remote 或 UVC 接口。请确认相机模式。",ACCENT);
+                    continue;
+                }
+                if(!sony&&!driver){line("此手机缺少可用的 UVC 驱动",ACCENT);continue;}
+                String name=d.getProductName();
+                if(name==null||name.isEmpty())name=sony?"Sony Remote":"USB Video";
+                if(name.length()>28)name=name.substring(0,28);
+                String title=sony?"取景并收图":"开始 USB 视频";
+                a.gap(rows,6);
+                a.add(rows,a.pill(title+"  ·  "+name,BG,ACCENT,()->{
+                    dialog.dismiss();request(d);
+                }),MATCH,45,0);
+            }
+        }
+    }
     void open(){
         if(sheet!=null||a.closed)return;
         final Panel.Sheet d=a.new Sheet("USB 监看");
@@ -99,28 +163,14 @@ final class CableMonitor {
             if(s.device==null)d.note("这是本机生成的测试色卡，仅用于检查预览与 LUT。");
         }else{
             if(!last.isEmpty()){d.note(last);}
-            int found=0;
-            String hint="未检测到 USB 相机";
-            boolean driver=UvcInput.installed();
-            if(usb!=null)for(UsbDevice device:usb.getDeviceList().values()){
-                boolean sony=UsbPtp.supports(device);
-                boolean video=UvcInput.supported(device);
-                if(!sony&&!video){
-                    if(device.getVendorId()==0x054c)hint=device.getProductId()==0x0f50?
-                        "当前是 MTP，请在相机选择「遥控拍摄/传输」":
-                        "未识别的索尼 USB 模式 · "+Integer.toHexString(device.getProductId());
-                    continue;
-                }
-                found++;
-                String name=device.getProductName();
-                if(name==null||name.isEmpty())name=sony?"Sony Remote":"USB Video";
-                if(name.length()>28)name=name.substring(0,28);
-                if(!sony&&!driver){d.note("此设备缺少可用的 UVC 驱动");continue;}
-                String title=sony?"取景并收图":"开始 USB 视频";
-                action(d,title+"  ·  "+name,true,()->{d.dismiss();request(device);});
-            }
-            if(found==0)note(d,hint);
-            action(d,"重新检测",found==0,()->{d.dismiss();sheet=null;open();});
+            UsbList list=new UsbList(d);
+            list.update();
+            action(d,"重新检测",false,()->{list.lastKey=null;list.update();});
+            d.dismissAction=()->{
+                a.main.removeCallbacks(list);
+                if(sheet==d){sheet=null;info=null;}
+            };
+            a.main.postDelayed(list,1000);
             a.gap(d.body,16);
             note(d,"一根线拍照  ·  Sony Remote");
             d.note("相机选「遥控拍摄/传输」，保存目的地选「仅拍摄装置」，拍 JPEG 或 RAW + JPEG。手机打开 OTG，连接后点「重新检测」。无需 Wi-Fi。");
@@ -153,7 +203,7 @@ final class CableMonitor {
                     }
                 });
             }
-            if(!driver)d.note("此手机无法加载 UVC 视频库，单线拍照仍可使用。");
+            if(!list.driver)d.note("此手机无法加载 UVC 视频库，单线拍照仍可使用。");
             action(d,"用动态色卡测试 LUT",false,()->{d.dismiss();launch(null);});
         }
         d.show();
