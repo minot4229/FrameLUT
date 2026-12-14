@@ -210,7 +210,82 @@ public final class SonyPhotosTest {
         check(s.done&&s.previews>1&&s.reads==1&&s.closed&&s.sessionClosed,"interleaving or close");
         System.out.println("PASS: one Sony USB session, preview + final burst JPEG + session close");
     }
+    private static byte[] property(int code,int current){
+        return bytes(buffer().putShort((short)code).putShort((short)4).putShort((short)1)
+            .putShort((short)0).putShort((short)current).put((byte)0));
+    }
+    private static byte[] objectInfo(String name,int format,int length){
+        ByteBuffer b=buffer();
+        b.putShort(4,(short)format);b.putInt(8,length);b.position(52);
+        b.put((byte)(name.length()+1)).put((name+"\0").getBytes(StandardCharsets.UTF_16LE));
+        return bytes(b);
+    }
+    private static void directHost()throws Exception{
+        invalid(()->new SonyHost.ImageInfo(new byte[52]));
+        invalid(()->new SonyHost.ImageInfo(objectInfo("file.ARW",0xb101,1234)));
+        invalid(()->new SonyHost.ImageInfo(objectInfo("file.JPG",JPG,67*1024*1024)));
+        invalid(()->new SonyHost.ImageInfo(Arrays.copyOf(objectInfo("file.JPG",JPG,10),54)));
+        check(SonyHost.value(0xd215,0x2001,property(0xd222,0x8001))==-1,"unrelated ready flag");
+        class Session implements SonyPhotos.Sink,SonyLive.Sink,PtpTransport {
+            int polls,previews,delivered,infos,mode=0x11;
+            boolean armed,closed,ended;
+            final byte[] jpeg={-1,-40,-1,48,13,92,-1,-39};
+            public boolean stopped(){return delivered==2;}
+            public void status(String text){}
+            public void received(String name,byte[] data){
+                check(name.equals("T"+(delivered+1)+".JPG")&&Arrays.equals(data,jpeg),"queued JPEG");
+                delivered++;
+            }
+            public boolean accepting(){return true;}
+            public void frame(byte[] bytes,int start,int size){previews++;}
+            public void noFrame(String text){throw new AssertionError(text);}
+            public void close(){closed=true;}
+            public long eventCounter(){return 0;}
+            public PtpWire.Result request(int op,byte[] tx,int max,int...p){
+                check(tx==null,"no property writes or remote trigger");
+                int rc=0x2001;
+                byte[] data=new byte[0];
+                switch(op){
+                    case 0x1001:
+                        ByteBuffer b=buffer().putShort((short)100).putInt(0x11).putShort((short)1)
+                            .put((byte)0).putShort((short)0).putInt(3);
+                        for(int code:new int[]{0x9201,0x9202,0x9251})b.putShort((short)code);
+                        data=bytes(b.put(new byte[17]));break;
+                    case 0x1002:case 0x9201:break;
+                    case 0x9202:data=bytes(buffer().putShort((short)300).putInt(1).putShort((short)0xd215).putInt(0));break;
+                    case 0x9251:
+                        if(p[0]==0xd222){data=property(p[0],mode);break;}
+                        check(p[0]==0xd215&&++polls<=5,"unexpected poll");
+                        if(polls==2){rc=0x2019;break;}
+                        armed=polls>=3;
+                        data=property(p[0],armed?0x8001:1);break;
+                    case 0x1008:case 0x1009:
+                        if(p[0]==0xffffc002){if(op==0x1009)data=jpeg;break;}
+                        check(p[0]==0xffffc001&&armed,"capture requested before ready");
+                        if(op==0x1008){
+                            infos++;
+                            data=objectInfo("folder/T"+infos+".JPG",JPG,jpeg.length);
+                        }else{
+                            check(infos==delivered+1,"capture read without object info");
+                            armed=false;data=jpeg;
+                        }
+                        break;
+                    case 0x1003:ended=true;break;
+                    default:throw new AssertionError("must not scan card in host mode "+op);
+                }
+                return new PtpWire.Result(rc,new int[0],data);
+            }
+        }
+        Session both=new Session();
+        new SonyPhotos(both,both,new SonyLive(both,both)).watch(1,true);
+        check(both.ended&&both.closed&&both.delivered==2&&both.previews>1,"host session and live view");
+        Session only=new Session();only.mode=1;
+        try{new SonyPhotos(only,only,new SonyLive(only,only)).watch(1,false);throw new AssertionError("host only");}
+        catch(IOException expected){check(only.closed&&only.polls==0&&only.ended,"host-only guard");}
+        System.out.println("PASS: Sony host + card, poll before read, busy, two queued JPEGs, no duplicate card scan");
+    }
     public static void main(String[] args)throws Exception{
+        directHost();
         wiredSession();
         capabilities();destination();parsing();bursts();lateJpeg();chunks();
         System.out.println("PASS: Sony Remote destination, metadata, bounds, baseline, bursts, late JPEG and chunks");

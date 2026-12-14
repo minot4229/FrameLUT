@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Sony ILCE-7M5 PC Remote only (054C:0F56). Leave UVC, HID and storage alone. -->
+    <usb-device vendor-id="1356" product-id="3926" />
+</resources>

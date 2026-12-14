@@ -41,8 +41,8 @@ android {
         applicationId 'studio.framelut'
         minSdk 29
         targetSdk 34
-        versionCode 14
-        versionName '0.4.1'
+        versionCode 28
+        versionName '0.4.15'
     }
     compileOptions {
         sourceCompatibility JavaVersion.VERSION_1_8

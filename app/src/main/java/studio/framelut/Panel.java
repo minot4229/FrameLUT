@@ -12,6 +12,42 @@ import android.widget.*;
 import java.util.Locale;
 
 class Panel extends Activity {
+    // Each dialog has its own window. Install the immersive policy before it
+    // takes focus, then reapply after the system attaches its insets controller.
+    static void hideBars(Window window){
+        View decor=window.getDecorView();
+        decor.setSystemUiVisibility(View.SYSTEM_UI_FLAG_FULLSCREEN|
+            View.SYSTEM_UI_FLAG_HIDE_NAVIGATION|View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY);
+        if(android.os.Build.VERSION.SDK_INT>=30){
+            WindowInsetsController c=window.getInsetsController();
+            if(c!=null){
+                c.setSystemBarsBehavior(WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+                c.hide(WindowInsets.Type.systemBars());
+            }
+        }
+    }
+    static void prepareDialog(Window w){
+        w.addFlags(WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE);
+        hideBars(w);
+    }
+    static void focusDialog(Window w){
+        hideBars(w);
+        w.clearFlags(WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE);
+        w.getDecorView().post(()->{if(w.getDecorView().isAttachedToWindow())hideBars(w);});
+    }
+    static final class Prompt extends AlertDialog.Builder {
+        Prompt(Context c){super(c);}
+        @Override public AlertDialog create(){
+            AlertDialog dialog=super.create();
+            prepareDialog(dialog.getWindow());
+            dialog.setOnShowListener(d->focusDialog(dialog.getWindow()));
+            return dialog;
+        }
+    }
+    @Override public void onWindowFocusChanged(boolean hasFocus){
+        super.onWindowFocusChanged(hasFocus);
+        if(hasFocus)hideBars(getWindow());
+    }
     static final int BG=0xff111316,PANEL=0xff1b1e22,SOFT=0xff272b31,TEXT=0xfff4f5f7,
         MUTED=0xffa3a9b2,ACCENT=0xffff895a,OK=0xff8fddae,DIM=0xff717983;
     static final int MATCH=-1,WRAP=-2;
@@ -77,7 +113,13 @@ class Panel extends Activity {
             v.setLineSpacing(dp(3),1);pad(v,0,5);
         }
         @Override public void show(){
+            prepareDialog(getWindow());
             super.show();getWindow().setLayout(Math.min(dp(550),getResources().getDisplayMetrics().widthPixels),WRAP);
+            focusDialog(getWindow());
+        }
+        @Override public void onWindowFocusChanged(boolean focused){
+            super.onWindowFocusChanged(focused);
+            if(focused)hideBars(getWindow());
         }
     }
 }

@@ -7,12 +7,17 @@ import android.hardware.usb.UsbEndpoint;
 import android.hardware.usb.UsbInterface;
 import android.hardware.usb.UsbManager;
 import java.io.IOException;
+import java.util.HashSet;
+import java.util.Locale;
+import java.util.function.Consumer;
 
 /** A USB host connection to Sony Remote. The caller owns USB permission. */
 final class UsbPtp implements PtpTransport {
     // ILCE-7M5 product IDs in libgphoto2 camlibs/ptp2/library.c.
     private static final int SONY=0x054c, REMOTE_7M5=0x0f56, MTP_7M5=0x0f50;
     private final UsbPtpPackets packets;
+    private final Consumer<String> diagnostic;
+    private final HashSet<String> reported=new HashSet<>();
 
     private static final class Ports {
         final UsbInterface intf;
@@ -46,8 +51,12 @@ final class UsbPtp implements PtpTransport {
         return primary!=null?primary:fallback;
     }
     static boolean supports(UsbDevice device){return find(device)!=null;}
+    static boolean a7m5(UsbDevice d){
+        return d!=null&&d.getVendorId()==SONY&&d.getProductId()==REMOTE_7M5&&supports(d);
+    }
 
-    UsbPtp(UsbManager manager,UsbDevice device)throws IOException{
+    UsbPtp(UsbManager manager,UsbDevice device,Consumer<String> diagnostic)throws IOException{
+        this.diagnostic=diagnostic;
         Ports ports=find(device);
         if(ports==null)throw new IOException("请在相机 USB 菜单选择「遥控拍摄/传输」");
         UsbDeviceConnection connection=null;
@@ -57,6 +66,7 @@ final class UsbPtp implements PtpTransport {
             connection=manager.openDevice(device);
             if(connection==null)throw new IOException("无法打开 USB 相机，请重新插线并授权");
             if(!connection.claimInterface(ports.intf,true))throw new IOException("USB 相机正被占用，请关闭其他联机应用");
+            diagnostic.accept("Sony Remote · 接口 "+ports.intf.getId()+" · 包长 "+ports.in.getMaxPacketSize());
             final UsbDeviceConnection usb=connection;
             packets=new UsbPtpPackets(new UsbPtpPackets.Bulk(){
                 public int transfer(boolean input,byte[] bytes,int offset,int count,int timeout)throws IOException{
@@ -76,7 +86,22 @@ final class UsbPtp implements PtpTransport {
     }
 
     @Override public PtpWire.Result request(int opcode,byte[] send,int maxReceive,int...params)throws IOException{
-        return packets.request(opcode,send,maxReceive,params);
+        // One record per response type, without device IDs, object handles or file contents.
+        int property=opcode==SonyHost.PROPERTY&&params.length==1?params[0]:0;
+        boolean captured=(opcode==0x1008||opcode==0x1009)&&params.length==1&&params[0]==0xffffc001;
+        long start=captured?System.nanoTime():0;
+        PtpWire.Result result=packets.request(opcode,send,maxReceive,params);
+        if(captured&&opcode==0x1009&&result.code==0x2001){
+            diagnostic.accept("直传 JPEG · "+result.data.length+" 字节 · USB 读取 "+((System.nanoTime()-start)/1000000L)+" ms");
+        }else if(reported.size()<32&&reported.add(opcode+"/"+property+"/"+captured+"/"+result.code)){
+            String detail=captured?" 直传":property==0?"":" "+Integer.toHexString(property);
+            if(property==SonyHost.QUALITY&&result.code==0x2001&&result.data.length>=9){
+                byte[] d=result.data;
+                if((d[0]&255)==0x6a&&(d[1]&255)==0xd2&&d[2]==2&&d[3]==0)detail+=" 取景画质档位 "+(d[7]&255);
+            }
+            diagnostic.accept(String.format(Locale.ROOT,"PTP %04X%s → %04X · %d 字节",opcode,detail,result.code,result.data.length));
+        }
+        return result;
     }
     // The card watcher also polls periodically. Avoid treating continuous live-view
     // notifications as new captures, which would defer card scans indefinitely.

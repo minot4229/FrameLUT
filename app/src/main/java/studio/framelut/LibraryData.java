@@ -24,19 +24,19 @@ final class LibraryData {
         // On first upgrade, keep the strip users already have, including older imports
         // that the worker has yet to decode. New imports are available from the library.
         if(!db.contains(SLOTS)){
-            for(Look l:a.looks)if(l!=Look.ORIGINAL)slots.add(l.id);
+            for(Look l:a.looks.values())if(l!=Look.ORIGINAL)slots.add(l.id);
             String[] files=a.luts.list((dir,name)->name.endsWith(".cube"));
             if(files!=null){Arrays.sort(files);Collections.addAll(slots,files);}
             writeSlots();
         }else{
+            Set<String> seen=new HashSet<>();
             for(String id:db.getString(SLOTS,"").split("\n"))
-                if(!id.isEmpty()&&!id.equals(Look.ORIGINAL.id)&&!slots.contains(id))slots.add(id);
+                if(!id.isEmpty()&&!id.equals(Look.ORIGINAL.id)&&seen.add(id))slots.add(id);
         }
     }
     private void writeSlots(){db.edit().putString(SLOTS,String.join("\n",slots)).apply();}
     Look find(String id){
-        for(Look l:a.looks)if(l.id.equals(id))return l;
-        return null;
+        return a.looks.get(id);
     }
     List<Look> pinned(){
         List<Look> list=new ArrayList<>();
@@ -48,7 +48,7 @@ final class LibraryData {
     }
     boolean onShelf(String id){return slots.contains(id);}
     void place(Look l,int beforeIndex){
-        if(l==Look.ORIGINAL||!a.looks.contains(l))return;
+        if(l==Look.ORIGINAL||find(l.id)!=l)return;
         List<Look> visible=pinned();
         int idx=beforeIndex>=0&&beforeIndex<visible.size()?slots.indexOf(visible.get(beforeIndex).id):slots.size();
         List<String> next=LibraryOrder.place(slots,l.id,idx);
@@ -136,11 +136,11 @@ final class LibraryData {
                 items.add(item(true,id,PhotoStore.label(f),photoStyle(id),
                         db.getString(prefix(true,id)+"origin","历史缓存"),date));
             }
-        }else for(Look l:a.looks){
+        }else for(Look l:a.looks.values()){
             if(l==Look.ORIGINAL)continue;
             boolean custom=l.id.endsWith(".cube");
             items.add(item(false,l.id,l.name,style(l),custom?"导入":"内置",
-                    custom?new File(a.luts,l.id).lastModified():installed));
+                    custom?l.added:installed));
         }
         return items;
     }

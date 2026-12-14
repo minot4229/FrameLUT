@@ -10,12 +10,21 @@ import java.util.Locale;
 public final class Look {
     public final String id, name;
     private final int[] table;
-    private final int[][] index = new int[3][256], weight = new int[3][256];
+    private final int[][] index,weight;
+    final File source;
+    final long added;
     private final int n;
     private static final float[] ZERO = {0,0,0}, ONE = {1,1,1};
     public static final Look ORIGINAL = new Look("plain","原图",0,null,ZERO,ONE);
 
+    // Catalogue entries carry no cube or interpolation arrays. Resolve on a worker first.
+    Look(File file){
+        source=file;added=file.lastModified();id=file.getName();name=id.substring(0,id.length()-5);
+        n=0;table=null;index=null;weight=null;
+    }
     private Look(String id,String name,int size,int[] values,float[] min,float[] max){
+        source=null;added=0;
+        index=new int[3][256];weight=new int[3][256];
         this.id=id; this.name=name; table=values; n=size;
         if(n==0)return;
         for(int c=0;c<3;c++){

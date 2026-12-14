@@ -27,7 +27,6 @@ public final class SonyPhotos {
 
     private static final int OK=0x2001, BUSY=0x2019;
     private static final int DATES=0x923b, PAGE=0x923c, READ=0x923d;
-    private static final int GET_PROPERTY=0x9251, DESTINATION=0xd222;
     private static final int PAGE_SIZE=100, MAX_PAGES=10000;
     private static final int LIMIT=64*1024*1024, BLOCK=4*1024*1024;
     private static final long QUIET_MS=800, POLL_MS=1800;
@@ -130,42 +129,52 @@ public final class SonyPhotos {
     }
 
     static boolean ready(byte[] data)throws IOException{
+        return ready(data,null);
+    }
+    private static boolean ready(byte[] data,Set<Integer> properties)throws IOException{
         if(data.length==0)return false;
         Fields f=new Fields(data);
         int version=f.word();
-        int codes=f.codes(null)+f.codes(null);
+        int codes=f.codes(properties)+f.codes(properties);
         if(codes==0)return false;
         if(version<0x12c)throw new IOException("当前相机不支持第三代 Sony Remote");
         return true;
     }
 
-    private void negotiate()throws IOException,InterruptedException{
+    private Set<Integer> negotiate()throws IOException,InterruptedException{
+        Set<Integer> properties=new HashSet<>();
         read(0x9201,65536,1,0,0);
         read(0x9201,65536,2,0,0);
         long start=now();
-        for(int attempt=0;!ready(read(0x9202,512*1024,0x12c,1));attempt++){
+        for(int attempt=0;!ready(read(0x9202,512*1024,0x12c,1),properties);attempt++){
             if(attempt>=19||now()-start>5000)throw new IOException("相机仍未就绪，请退出菜单后重新连接");
             Thread.sleep(100);
         }
         read(0x9201,65536,3,0,0);
+        return properties;
     }
 
-    // 0x9251 returns one descriptor: code, type, flags, default, current, form.
     static boolean savesToHost(int result,byte[] data){
-        if(result!=OK||data.length<11)return false;
-        ByteBuffer b=ByteBuffer.wrap(data).order(ByteOrder.LITTLE_ENDIAN);
-        if((b.getShort(0)&65535)!=DESTINATION||b.getShort(2)!=4)return false; // UINT16
-        int current=b.getShort(8)&65535;
-        return current==0x01||current==0x11;
+        int current=SonyHost.value(SonyHost.DESTINATION,result,data);
+        return current==SonyHost.HOST||current==SonyHost.BOTH;
     }
 
-    private void checkDestination()throws IOException,InterruptedException{
+    private boolean directTransfer()throws IOException,InterruptedException{
         checkStop();
-        // This client reads the card only. It cannot drain a separate host queue.
-        // Optional query: no retries or fallback writes for busy/unsupported cameras.
-        PtpWire.Result r=wire.request(GET_PROPERTY,null,65536,DESTINATION);
+        PtpWire.Result r=wire.request(SonyHost.PROPERTY,null,65536,SonyHost.DESTINATION);
+        for(int retry=0;live!=null&&r.code==BUSY&&retry<3;retry++){
+            Thread.sleep(160);checkStop();
+            r=wire.request(SonyHost.PROPERTY,null,65536,SonyHost.DESTINATION);
+        }
+        if(live!=null){
+            int current=SonyHost.value(SonyHost.DESTINATION,r.code,r.data);
+            if(current==SonyHost.BOTH)return true;
+            if(current==SonyHost.HOST)throw new IOException("请选「目的地＋拍摄装置」让原片同时保留在相机卡上");
+            if(current!=SonyHost.CARD)throw new IOException("无法确认遥控保存目的地，请退出机身菜单并重连");
+        }
         if(savesToHost(r.code,r.data))
             throw new IOException("请把遥控拍摄设置里的静态影像保存目的地改为『仅拍摄装置』后重连");
+        return false;
     }
 
     static int checkDates(byte[] data)throws IOException{
@@ -355,8 +364,16 @@ public final class SonyPhotos {
             PtpWire.Result session=wire.request(0x1002,null,0,1);
             if(session.code!=OK)throw new IOException("无法打开相机会话，请先退出其他联机应用");
             opened=true;
-            negotiate();
-            if(ops.contains(GET_PROPERTY))checkDestination();
+            Set<Integer> properties=negotiate();
+            if(live!=null)live.readInfo(ops.contains(SonyInfo.ALL));
+            if(live!=null&&ops.contains(SonyHost.PROPERTY)&&properties.contains(SonyHost.QUALITY)){
+                checkStop();
+                wire.request(SonyHost.PROPERTY,null,65536,SonyHost.QUALITY);
+            }
+            if(ops.contains(SonyHost.PROPERTY)&&directTransfer()){
+                new SonyHost(wire,sink,live).watch();
+                return;
+            }
             if(!ops.contains(DATES)||!ops.contains(PAGE)||!ops.contains(READ)){
                 if(live==null)throw new IOException("相机未提供遥控读卡功能，请使用 FTP 接收");
                 status("仅取景 · 机身未提供 USB 读卡功能");

@@ -16,6 +16,8 @@ import android.widget.TextView;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.LinkedHashMap;
+import java.util.Set;
 
 import static studio.framelut.Panel.*;
 
@@ -27,6 +29,7 @@ final class QuickShelf extends LinearLayout {
     private final LinearLayout strip;
     private final TextView title, hint;
     private final List<Look> items = new ArrayList<>();
+    private final LinkedHashMap<String,ImageView> images = new LinkedHashMap<>();
     private final Paint marker = new Paint(Paint.ANTI_ALIAS_FLAG);
     private Drag active;
     private float pointer;
@@ -56,6 +59,8 @@ final class QuickShelf extends LinearLayout {
         a.ellipsis(hint);
         viewport = a.add(this, new HorizontalScrollView(a), MATCH, 66, 0);
         viewport.setHorizontalScrollBarEnabled(false);
+        viewport.setOnScrollChangeListener((v,x,y,oldX,oldY)->a.scheduleLookIcons());
+        viewport.addOnLayoutChangeListener((v,l,t,r,b,ol,ot,or,ob)->a.scheduleLookIcons());
         viewport.setOverScrollMode(OVER_SCROLL_NEVER);
         strip = a.group(false);
         // Leave space after the last tile to drop at the end even when scrolled fully right.
@@ -66,7 +71,13 @@ final class QuickShelf extends LinearLayout {
     }
 
     boolean dragging() { return active != null; }
+    void visibleLookIds(Set<String> ids){a.stripIds(viewport,images,ids);}
+    void swatch(String id,android.graphics.Bitmap preview){
+        ImageView image=images.get(id);
+        if(image!=null)image.setImageBitmap(preview);
+    }
     void refresh() {
+        images.clear();
         items.clear();
         items.addAll(a.library.pinned());
         title.setText("快捷栏  " + items.size());
@@ -87,6 +98,7 @@ final class QuickShelf extends LinearLayout {
         a.pad(tile, 5, 0);
         FrameLayout frame = a.add(tile, new FrameLayout(a), MATCH, 43, 0);
         ImageView image = new ImageView(a);
+        images.put(l.id,image);
         image.setScaleType(ImageView.ScaleType.CENTER_CROP);
         image.setBackground(a.box(SOFT, 7, 0));
         image.setClipToOutline(true);

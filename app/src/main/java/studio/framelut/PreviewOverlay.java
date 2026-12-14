@@ -7,7 +7,7 @@ import android.view.animation.PathInterpolator;
 import android.widget.*;
 import static studio.framelut.Panel.*;
 
-/** One floating layer in both orientations. The photo always owns the entire preview. */
+/** The photo owns the full preview. Camera readouts stay outside the fading tools. */
 final class PreviewOverlay {
     private final MainActivity a;
     private final FrameLayout layer;
@@ -15,10 +15,11 @@ final class PreviewOverlay {
     private final View divider;
     private final ScrollView strip;
     private final HorizontalScrollView timeline;
-    private final TextView follow,link,ftp,save,rotate,library,level,usb,badge;
+    private final TextView follow,link,ftp,save,rotate,library,level,usb,badge,parameters,status;
     private final ValueAnimator fade=new ValueAnimator();
     private float shown=1f;
-    private boolean wide,attached,canSave;
+    private String exposure="",cameraState="";
+    private boolean wide,attached,canSave,parametersFolded,statusFolded;
 
     PreviewOverlay(MainActivity activity){
         a=activity;
@@ -58,6 +59,8 @@ final class PreviewOverlay {
         badge.setBackground(a.box(0xdd16191c,16,0));
         a.action(badge,"监看状态",a.monitor::open);
         layer.addView(badge);
+        parameters=readout("参数",()->{parametersFolded=!parametersFolded;readouts(exposure,cameraState);});
+        status=readout("状态",()->{statusFolded=!statusFolded;readouts(exposure,cameraState);});
 
         dock=panel();
         a.pad(dock,6,0);
@@ -76,6 +79,51 @@ final class PreviewOverlay {
         fade.addUpdateListener(v->drawFraction((float)v.getAnimatedValue()));
     }
 
+    private TextView readout(String name,Runnable toggle){
+        TextView t=a.label("",12,TEXT,true);
+        t.setGravity(Gravity.CENTER);a.pad(t,10,8);
+        t.setLineSpacing(a.dp(5),1);
+        t.setMaxWidth(a.dp(112));
+        t.setMinHeight(a.dp(36));
+        t.setBackground(a.box(0xcf101215,13,0));
+        a.action(t,name,toggle);
+        t.setOnLongClickListener(v->{a.monitor.showCameraInfo();return true;});
+        // Siblings of the toolbar layer remain touchable after it becomes INVISIBLE.
+        t.setVisibility(View.GONE);
+        a.viewBox.addView(t,a.viewBox.indexOfChild(a.status),new FrameLayout.LayoutParams(WRAP,WRAP));
+        return t;
+    }
+    private void updateReadout(TextView t,String name,String value,boolean folded){
+        if(value.isEmpty()){t.setVisibility(View.GONE);return;}
+        showReadout(t,folded);
+        String text=folded?name:value;
+        if(text.contentEquals(t.getText()))return;
+        t.setContentDescription(folded?"展开"+name:text+"，轻点收起，长按查看机身信息");
+        t.setTextColor(folded?ACCENT:TEXT);
+        int lut=text.indexOf("LUT  ");
+        if(t==status&&lut>=0){
+            android.text.SpannableString styled=new android.text.SpannableString(text);
+            styled.setSpan(new android.text.style.ForegroundColorSpan(ACCENT),lut,text.length(),
+                android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            t.setText(styled);
+        }else t.setText(text);
+    }
+    // Only the restore buttons belong to the menus. With both readouts folded
+    // and tools hidden, the preview has no chips covering the image.
+    private void showReadout(TextView t,boolean folded){
+        t.setAlpha(folded?shown:1f);
+        t.setVisibility(folded&&shown==0f?View.INVISIBLE:View.VISIBLE);
+    }
+    private void positionReadouts(){
+        float edge=1f-shown;
+        float y=-shown*a.dp(wide?36:76);
+        parameters.setTranslationX(wide?-edge*a.dp(82):0f);
+        parameters.setTranslationY(y);
+        status.setTranslationX(wide?edge*a.dp(68):0f);
+        status.setTranslationY(y);
+        if(parameters.getVisibility()!=View.GONE)showReadout(parameters,parametersFolded);
+        if(status.getVisibility()!=View.GONE)showReadout(status,statusFolded);
+    }
     private LinearLayout panel(){
         LinearLayout p=a.group(true);
         GradientDrawable surface=a.box(0xe018191c,19,0);
@@ -141,11 +189,17 @@ final class PreviewOverlay {
         follow.setTextColor(a.automatic?OK:ACCENT);
         follow.setContentDescription(a.automatic?"跟随最新":"回到最新");
     }
+    void readouts(String bar,String side){
+        exposure=bar;cameraState=side;
+        updateReadout(parameters,"参数",bar,parametersFolded);
+        updateReadout(status,"状态",side,statusFolded);
+    }
     void monitorChanged(){
+        readouts(a.monitor.cameraBar(),a.monitor.cameraSide());
         badge.setVisibility(a.monitor.showing()?View.VISIBLE:View.GONE);
         if(a.monitor.showing()){
             String text=a.monitor.caption();
-            badge.setText(text);badge.setContentDescription(text);
+            if(!text.contentEquals(badge.getText())){badge.setText(text);badge.setContentDescription(text);}
         }
     }
     private static void detach(View v){
@@ -197,6 +251,12 @@ final class PreviewOverlay {
         chip.topMargin=a.dp(wide?14:78);
         badge.setMaxWidth(a.dp(Math.max(100,width-(wide?200:36))));
         badge.setLayoutParams(chip);
+        FrameLayout.LayoutParams meta=new FrameLayout.LayoutParams(WRAP,WRAP,Gravity.LEFT|Gravity.CENTER_VERTICAL);
+        meta.leftMargin=a.dp(wide?94:12);parameters.setLayoutParams(meta);
+        FrameLayout.LayoutParams sidePanel=new FrameLayout.LayoutParams(WRAP,WRAP,Gravity.RIGHT|Gravity.CENTER_VERTICAL);
+        sidePanel.rightMargin=a.dp(wide?80:12);
+        status.setLayoutParams(sidePanel);
+        positionReadouts();
         if(wide){
             position(actions,Gravity.END|Gravity.TOP,60,room<258?MATCH:258,0,12,12,94);
             position(rail,Gravity.START|Gravity.TOP,74,MATCH,12,12,0,94);
@@ -296,5 +356,6 @@ final class PreviewOverlay {
         actions.setTranslationY(wide?0f:-edge*a.dp(24));
         dock.setTranslationY(edge*a.dp(38));
         badge.setTranslationY(-edge*a.dp(24));
+        positionReadouts();
     }
 }

@@ -1,7 +1,10 @@
 package studio.framelut;
 
 import android.content.Context;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
 import android.graphics.SurfaceTexture;
+import android.opengl.GLUtils;
 import android.opengl.EGLConfig;
 import android.opengl.EGLContext;
 import android.opengl.EGLDisplay;
@@ -13,6 +16,7 @@ import android.os.SystemClock;
 import android.util.Log;
 import android.view.Surface;
 import android.view.TextureView;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static android.opengl.EGL14.*;
 import static android.opengl.GLES11Ext.GL_TEXTURE_EXTERNAL_OES;
@@ -21,29 +25,55 @@ import static android.opengl.GLES30.*;
 /** One external producer surface, rendered on a dedicated EGL thread. */
 final class MonitorView extends TextureView implements TextureView.SurfaceTextureListener {
     interface Listener {
-        /** Borrowed until lost(). Stop the producer on loss; the view owns the Surface. */
+        /** Borrowed until lost(). Null for Remote, where the renderer consumes JPEGs. */
         void ready(Surface surface);
+        void remoteSize(int width,int height);
+        void diagnostic(String stage);
         void lost();
         void error(String message);
         void fps(int frames);
     }
 
     private final Listener listener;
+    private final boolean remote;
+    private volatile boolean showFocus=true,enhance=true;
+    private volatile int guides;
     private final Handler main=new Handler(Looper.getMainLooper());
     private final HandlerThread thread=new HandlerThread("FrameLUT-EGL");
     private final Handler gl;
     private volatile Renderer renderer;
+    private volatile long updates;
+    long updates(){return updates;}
     private volatile boolean released,visible=true;
     private volatile int[] size={1280,720};
     private volatile Look look=Look.ORIGINAL;
     private volatile int strength=100;
 
-    MonitorView(Context c,Listener callback){
+    MonitorView(Context c,Listener callback,boolean remote){
         super(c);
-        listener=callback;
+        listener=callback;this.remote=remote;
         thread.start();
         gl=new Handler(thread.getLooper());
         setSurfaceTextureListener(this);
+    }
+    void options(boolean focus,boolean detail){
+        showFocus=focus;enhance=detail;redraw();
+    }
+    void guides(int mask){
+        if(guides==mask)return;
+        guides=mask;redraw();
+    }
+    static final class RemoteFrame {
+        final byte[] bytes;
+        final int offset,length;
+        final long arrived=System.nanoTime();
+        RemoteFrame(byte[] data,int start,int count){bytes=data;offset=start;length=count;}
+    }
+    void frame(byte[] data,int offset,int length){
+        Renderer r=renderer;
+        if(!remote||!visible||r==null||!r.active())return;
+        // Never queue more than one undecoded frame behind the EGL thread.
+        if(r.latest.getAndSet(new RemoteFrame(data,offset,length))==null)gl.post(r::renderRemote);
     }
 
     void format(int width,int height){
@@ -102,6 +132,7 @@ final class MonitorView extends TextureView implements TextureView.SurfaceTextur
         volatile int width,height;
         volatile boolean stopped;
         boolean announced,ownsOutput,cleaned; // UI thread
+        final AtomicReference<RemoteFrame> latest=new AtomicReference<>();
         // Everything below is confined to the EGL thread.
         EGLDisplay display=EGL_NO_DISPLAY;
         EGLContext context=EGL_NO_CONTEXT;
@@ -111,6 +142,14 @@ final class MonitorView extends TextureView implements TextureView.SurfaceTextur
         final int[] textures=new int[3];
         final float[] matrix=new float[16];
         int program,transform,amount,frames;
+        int detail,gridMask,extent;
+        final BitmapFactory.Options opts=new BitmapFactory.Options();
+        Bitmap bitmap;
+        SonyFocus focus=SonyFocus.NONE;
+        FocusLines lines;
+        long elapsed,latestAt;
+        int samples,withBox,withLock,maxBoxes;
+        boolean described,seenBox,seenLock;
         long interval;
         Look uploaded;
         int[] appliedSize;
@@ -125,10 +164,13 @@ final class MonitorView extends TextureView implements TextureView.SurfaceTextur
             if(!active())return;
             try{
                 initEgl();
-                program=program();
+                program=monitorProgram(remote);
                 glUseProgram(program);
                 transform=glGetUniformLocation(program,"transform");
                 amount=glGetUniformLocation(program,"amount");
+                if(remote)detail=glGetUniformLocation(program,"detail");
+                gridMask=glGetUniformLocation(program,"guides");
+                extent=glGetUniformLocation(program,"extent");
                 glUniform1i(glGetUniformLocation(program,"source"),0);
                 glUniform1i(glGetUniformLocation(program,"cube"),1);
                 glUniform1i(glGetUniformLocation(program,"coordinates"),2);
@@ -140,16 +182,24 @@ final class MonitorView extends TextureView implements TextureView.SurfaceTextur
                 glTexImage3D(GL_TEXTURE_3D,0,GL_RGBA8,1,1,1,0,GL_RGBA,GL_UNSIGNED_BYTE,null);
                 bind(2,GL_TEXTURE_2D,GL_NEAREST);
                 glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA32F,1,1,0,GL_RGBA,GL_FLOAT,null);
-                bind(0,GL_TEXTURE_EXTERNAL_OES,GL_LINEAR);
+                if(remote){
+                    bind(0,GL_TEXTURE_2D,GL_LINEAR);
+                    // Android bitmap rows start at the top of the image.
+                    android.opengl.Matrix.setIdentityM(matrix,0);
+                    matrix[5]=-1;matrix[13]=1;
+                    lines=new FocusLines();
+                }else{
+                    bind(0,GL_TEXTURE_EXTERNAL_OES,GL_LINEAR);
+                    input=new SurfaceTexture(textures[0]);
+                    resizeInput();
+                    producer=new Surface(input);
+                    input.setOnFrameAvailableListener(frame->{
+                        if(!active()||failed)return;
+                        pending=true;
+                        schedule();
+                    },gl);
+                }
                 checkGl();
-                input=new SurfaceTexture(textures[0]);
-                resizeInput();
-                producer=new Surface(input);
-                input.setOnFrameAvailableListener(frame->{
-                    if(!active()||failed)return;
-                    pending=true;
-                    schedule();
-                },gl);
                 interval=SystemClock.uptimeMillis();
                 gl.postDelayed(report,1000);
                 main.post(()->{
@@ -186,10 +236,63 @@ final class MonitorView extends TextureView implements TextureView.SurfaceTextur
             glTexParameteri(target,GL_TEXTURE_WRAP_T,GL_CLAMP_TO_EDGE);
         }
         void resizeInput(){
+            if(remote)return;
             int[] next=size;
             if(next==appliedSize)return;
             input.setDefaultBufferSize(next[0],next[1]);
             appliedSize=next;
+        }
+        private final Runnable clearFocus=()->{
+            if(active()&&focus.count!=0&&SystemClock.uptimeMillis()-latestAt>=360){
+                focus=SonyFocus.NONE;schedule();
+            }
+        };
+        void renderRemote(){
+            RemoteFrame f=latest.getAndSet(null);
+            if(f==null||!active()||failed||!visible)return;
+            try{
+                opts.inBitmap=null;opts.inJustDecodeBounds=true;
+                BitmapFactory.decodeByteArray(f.bytes,f.offset,f.length,opts);
+                int w=opts.outWidth,h=opts.outHeight;
+                if(w<=0||h<=0||w>4096||h>4096||(long)w*h>9000000)return;
+                boolean resized=bitmap==null||bitmap.getWidth()!=w||bitmap.getHeight()!=h;
+                if(resized&&bitmap!=null){bitmap.recycle();bitmap=null;}
+                opts.inJustDecodeBounds=false;opts.inMutable=true;opts.inBitmap=bitmap;
+                Bitmap decoded;
+                try{decoded=BitmapFactory.decodeByteArray(f.bytes,f.offset,f.length,opts);}
+                catch(IllegalArgumentException badJpeg){return;}
+                if(decoded==null)return;
+                bitmap=decoded;
+                glActiveTexture(GL_TEXTURE0);
+                if(resized){
+                    appliedSize=new int[]{w,h};
+                    GLUtils.texImage2D(GL_TEXTURE_2D,0,bitmap,0);
+                    main.post(()->{if(active())listener.remoteSize(w,h);});
+                }else GLUtils.texSubImage2D(GL_TEXTURE_2D,0,0,0,bitmap);
+                focus=SonyFocus.parse(f.bytes,f.offset,f.length);
+                if(!described){
+                    described=true;
+                    listener.diagnostic("取景元数据 v"+focus.version+" · "+focus.bytes+" 字节 · 图像起点 "+f.offset);
+                }
+                gl.removeCallbacks(clearFocus);
+                if(focus.count>0){
+                    latestAt=SystemClock.uptimeMillis();gl.postDelayed(clearFocus,380);
+                    withBox++;maxBoxes=Math.max(maxBoxes,focus.count);
+                    if(!seenBox){seenBox=true;listener.diagnostic("已收到机身对焦区域");}
+                    if(focus.locked>0){
+                        withLock++;
+                        if(!seenLock){seenLock=true;listener.diagnostic("机身已报告合焦");}
+                    }
+                }
+                hasFrame=true;frames++;updates++;
+                draw();
+                elapsed+=System.nanoTime()-f.arrived;
+                if(++samples==120){
+                    listener.diagnostic("取景处理 "+(elapsed/100000L/samples/10.0)+" ms/帧 · 120 帧中有框 "+withBox+
+                        " · 合焦 "+withLock+" · 最多 "+maxBoxes+" 框");
+                    elapsed=0;samples=withBox=withLock=maxBoxes=0;
+                }
+            }catch(RuntimeException|OutOfMemoryError e){fail(e);}
         }
         void schedule(){
             if(!active()||failed||scheduled)return;
@@ -207,7 +310,7 @@ final class MonitorView extends TextureView implements TextureView.SurfaceTextur
                     input.updateTexImage();
                     input.getTransformMatrix(matrix);
                     hasFrame=true;
-                    frames++;
+                    frames++;updates++;
                 }
                 // Keep draining the producer behind the photo viewer. Only presentation
                 // is suspended, avoiding a blocked swap into an invisible TextureView.
@@ -218,12 +321,17 @@ final class MonitorView extends TextureView implements TextureView.SurfaceTextur
                     float fit=Math.min((float)w/appliedSize[0],(float)h/appliedSize[1]);
                     int dw=Math.round(appliedSize[0]*fit),dh=Math.round(appliedSize[1]*fit);
                     glViewport((w-dw)/2,(h-dh)/2,dw,dh);
+                    glUseProgram(program);
+                    glUniform1i(gridMask,guides);
+                    glUniform2f(extent,dw,dh);
+                    if(remote)glUniform1f(detail,enhance&&dw>appliedSize[0]?1f:0f);
                     Look next=look;
                     int a=next.cubeSize()==0?0:strength;
                     if(a>0&&uploaded!=next)upload(next);
                     glUniformMatrix4fv(transform,1,false,matrix,0);
                     glUniform1f(amount,((a*255+50)/100)/255f);
                     glDrawArrays(GL_TRIANGLES,0,3);
+                    if(remote&&showFocus&&focus.count>0)lines.draw(focus,dw,dh);
                     checkGl();
                 }
                 require(eglSwapBuffers(display,window));
@@ -267,6 +375,8 @@ final class MonitorView extends TextureView implements TextureView.SurfaceTextur
         }
         void dispose(){
             gl.removeCallbacks(report);
+            gl.removeCallbacks(clearFocus);latest.set(null);
+            if(bitmap!=null){bitmap.recycle();bitmap=null;opts.inBitmap=null;}
             if(input!=null)input.setOnFrameAvailableListener(null);
             if(producer!=null)producer.release();
             if(input!=null)input.release();
@@ -302,8 +412,11 @@ final class MonitorView extends TextureView implements TextureView.SurfaceTextur
         if(ok[0]==0)throw new IllegalStateException(glGetShaderInfoLog(shader));
         return shader;
     }
-    private static int program(){
-        int vs=shader(GL_VERTEX_SHADER,VERTEX),fs=shader(GL_FRAGMENT_SHADER,FRAGMENT);
+    static int monitorProgram(boolean remote){
+        return program(VERTEX,remote?REMOTE_FRAGMENT:FRAGMENT);
+    }
+    static int program(String vertex,String fragment){
+        int vs=shader(GL_VERTEX_SHADER,vertex),fs=shader(GL_FRAGMENT_SHADER,fragment);
         int result=glCreateProgram();
         glAttachShader(result,vs);
         glAttachShader(result,fs);
@@ -323,14 +436,11 @@ final class MonitorView extends TextureView implements TextureView.SurfaceTextur
             "  gl_Position=vec4(p*2.0-1.0,0.0,1.0);\n"+
             "  uv=(transform*vec4(p,0.0,1.0)).xy;\n"+
             "}\n";
-    private static final String FRAGMENT=
-            "#version 300 es\n"+
-            "#extension GL_OES_EGL_image_external_essl3 : require\n"+
+    private static final String COMMON=
             "precision highp float; in highp vec2 uv; out vec4 color;\n"+
-            "uniform highp samplerExternalOES source; uniform highp sampler3D cube;\n"+
-            "uniform highp sampler2D coordinates; uniform float amount;\n"+
-            "void main(){\n"+
-            "  vec3 rgb=texture(source,uv).rgb;\n"+
+            "uniform highp sampler3D cube; uniform highp sampler2D coordinates; uniform float amount;\n"+
+            "uniform int guides;uniform vec2 extent;\n";
+    private static final String GRADE=
             "  if(amount>0.0){\n"+
             "    ivec3 i=ivec3(clamp(rgb,0.0,1.0)*255.0+0.5);\n"+
             "    vec3 xyz=vec3(texelFetch(coordinates,ivec2(i.r,0),0).r,\n"+
@@ -338,6 +448,39 @@ final class MonitorView extends TextureView implements TextureView.SurfaceTextur
             "                  texelFetch(coordinates,ivec2(i.b,0),0).b);\n"+
             "    rgb=mix(rgb,texture(cube,xyz).rgb,amount);\n"+
             "  }\n"+
+            // Screen-pixel distances keep guide thickness independent of source resolution.
+            "  if(guides!=0){\n"+
+            "    vec2 d=abs(uv-.5)*extent; float line=1e6;\n"+
+            "    if((guides&1)!=0){vec2 f=abs(d-extent/6.);line=min(f.x,f.y);}\n"+
+            "    if((guides&2)!=0){\n"+
+            "      float diag=abs(d.x*extent.y-d.y*extent.x)/length(extent);\n"+
+            "      line=min(line,min(diag,min(d.x,d.y)));\n"+
+            "    }\n"+
+            "    if((guides&4)!=0){float side=min(extent.x,extent.y)/4.;\n"+
+            "      vec2 f=abs(mod(d+.5*side,side)-.5*side);line=min(line,min(f.x,f.y));}\n"+
+            "    float t=clamp(min(extent.x,extent.y)/1300.,.55,1.25);\n"+
+            "    rgb*=.66+.34*smoothstep(t,t+1.1,line);\n"+
+            "    rgb=mix(rgb,vec3(1.),.63*(1.-smoothstep(t-.5,t+.45,line)));\n"+
+            "  }\n"+
             "  color=vec4(rgb,1.0);\n"+
             "}\n";
+    private static final String FRAGMENT=
+            "#version 300 es\n#extension GL_OES_EGL_image_external_essl3 : require\n"+COMMON+
+            "uniform highp samplerExternalOES source;\n"+
+            "void main(){vec3 rgb=texture(source,uv).rgb;\n"+GRADE;
+    // A bounded luma-only detail pass when enlarging the preview. The file,
+    // focus overlay, unscaled view and UVC path are not sharpened.
+    private static final String REMOTE_FRAGMENT=
+            "#version 300 es\n"+COMMON+
+            "uniform highp sampler2D source; uniform float detail;\n"+
+            "void main(){vec3 rgb=texture(source,uv).rgb;\n"+
+            " if(detail>0.){\n"+
+            "  vec2 d=1./vec2(textureSize(source,0));\n"+
+            "  vec2 x=vec2(d.x,0.),y=vec2(0.,d.y);\n"+
+            "  vec3 blur=.25*(texture(source,uv-x).rgb+texture(source,uv+x).rgb+\n"+
+            "                   texture(source,uv-y).rgb+texture(source,uv+y).rgb);\n"+
+            "  float edge=dot(rgb-blur,vec3(.2126,.7152,.0722));\n"+
+            "  float boost=.42*smoothstep(.008,.04,abs(edge))*clamp(edge,-.08,.08);\n"+
+            "  rgb=clamp(rgb+boost,0.,1.);\n"+
+            " }\n"+GRADE;
 }

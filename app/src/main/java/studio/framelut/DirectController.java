@@ -108,7 +108,7 @@ final class DirectController {
     }
     private void forget(){
         if(forgetting||active())return;
-        new AlertDialog.Builder(a).setTitle("忘记这台相机？")
+        new Panel.Prompt(a).setTitle("忘记这台相机？")
             .setMessage("将删除本机保存的直连账号、密码和指纹。FTP 设置和照片会保留。")
             .setNegativeButton("取消",null)
             .setPositiveButton("忘记",(d,w)->{
@@ -201,7 +201,7 @@ final class DirectController {
             a.post(()->{
                 if(stopped())return;
                 state="请在机身核对指纹";refresh();
-                AlertDialog prompt=new AlertDialog.Builder(a)
+                AlertDialog prompt=new Panel.Prompt(a)
                         .setTitle("核对相机指纹")
                         .setMessage("与相机「访问身份验证信息」的指纹逐字核对。只有完全相同时才能继续。\n\n"+fingerprint)
                         .setPositiveButton("指纹一致，连接",(d,w)->{accepted=true;gate.countDown();})

@@ -10,7 +10,7 @@ final class UsbPtpPackets {
         int transfer(boolean input,byte[] bytes,int offset,int count,int timeoutMs) throws IOException;
         void close();
     }
-    private static final int HEADER=12, CHUNK=16384, LIMIT=64*1024*1024;
+    private static final int HEADER=12, CHUNK=16384, LARGE_READ=256*1024, LIMIT=64*1024*1024;
     private static final int COMMAND=1, DATA=2, RESPONSE=3;
     private static final byte[] EMPTY=new byte[0];
     private final Bulk io;
@@ -60,18 +60,27 @@ final class UsbPtpPackets {
         write(data,first-HEADER);
         if(length%outputPacket==0)transfer(false,initial.array(),0,0);
     }
+    private int input(byte[] array,int offset,int size)throws IOException{
+        for(int retries=0;;retries++){
+            int n=transfer(true,array,offset,size);
+            if(n!=0)return n;
+            check(retries<3,"相机连续返回空包");
+        }
+    }
     // A USB transfer can end after the header, within its body, at a zero-length
     // terminator, or include bytes from the following response. Preserve surplus.
     private void read(byte[] target)throws IOException{
         int pos=0;
         while(pos<target.length){
             if(position==available){
-                position=0;
-                for(int retries=0;;retries++){
-                    available=transfer(true,buffer,0,buffer.length);
-                    if(available!=0)break;
-                    check(retries<3,"相机连续返回空包");
+                // Header already validated. Read complete blocks straight into
+                // the image; keep the small buffer for the last block + response.
+                if(target.length-pos>=LARGE_READ){
+                    pos+=input(target,pos,LARGE_READ);
+                    continue;
                 }
+                position=0;
+                available=input(buffer,0,buffer.length);
             }
             int count=Math.min(available-position,target.length-pos);
             System.arraycopy(buffer,position,target,pos,count);

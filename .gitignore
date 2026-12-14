@@ -10,6 +10,13 @@
 *.keystore
 *.key
 *.p12
+*.pfx
+*.pem
+.env
+.env.*
+!.env.example
+keystore.properties
+signing.properties
 *.iml
 *.log
 *.jpg

@@ -25,16 +25,17 @@ public final class MainActivity extends Panel implements ReceiverService.Ui,Phot
     private static final String SCREEN_MODE="preview_orientation";
     final Handler main=new Handler(Looper.getMainLooper());
     final ExecutorService io=Executors.newSingleThreadExecutor();
+    final ExecutorService imports=Executors.newSingleThreadExecutor();
     final ExecutorService colors=Executors.newSingleThreadExecutor();
     final ExecutorService thumbs=Executors.newSingleThreadExecutor();
-    final List<Look> looks=new ArrayList<>();
+    final Map<String,Look> looks=new LinkedHashMap<>();
+    LookStore lookStore;
     final Map<String,View> lookItems=new LinkedHashMap<>();
     final Map<String,ImageView> lookImages=new LinkedHashMap<>();
     final Map<String,ImageView> recentViews=new LinkedHashMap<>();
-    final Map<String,Bitmap> swatches=new HashMap<>();
+    final android.util.LruCache<String,Bitmap> swatches=new android.util.LruCache<>(96);
     LibraryData library;
     LibraryDialog manager;
-    static final int MAX_IMPORTS=48;
     final android.util.LruCache<String,Bitmap> icons=new android.util.LruCache<>(50);
     SharedPreferences prefs;
     LinearLayout recent,lookRow,empty;
@@ -57,7 +58,8 @@ public final class MainActivity extends Panel implements ReceiverService.Ui,Phot
     boolean busy,waiting,automatic=true,burst,immersed,showSecret;
     boolean picking;
     volatile boolean closed;
-    Look chosen=Look.ORIGINAL;
+    Look chosen=Look.ORIGINAL,renderLook=Look.ORIGINAL,requestedLook;
+    volatile int choiceSeq;
     String restoreId;
     Toast toast;
     final Runnable scheduledPreview=()->{
@@ -97,9 +99,10 @@ public final class MainActivity extends Panel implements ReceiverService.Ui,Phot
         restoreId=prefs.getString("look","plain");
         amount=prefs.getInt("amount",100);
         burst=prefs.getBoolean("burst",true);
-        looks.add(Look.ORIGINAL);
-        for(int k=0;k<4;k++)looks.add(Look.preset(k));
-        for(Look l:looks)if(l.id.equals(restoreId))chosen=l;
+        lookStore=new LookStore(luts);
+        looks.put(Look.ORIGINAL.id,Look.ORIGINAL);
+        for(int k=0;k<4;k++){Look l=Look.preset(k);looks.put(l.id,l);}
+        chosen=renderLook=looks.getOrDefault(restoreId,Look.ORIGINAL);
         library=new LibraryData(this);
         direct=new DirectController(this);
         monitor=new CableMonitor(this);
@@ -109,7 +112,24 @@ public final class MainActivity extends Panel implements ReceiverService.Ui,Phot
         File[] items=PhotoStore.history(dir);
         if(items.length>0){lastSeen=ReceiverService.last;showFile(items[0],false,false);}
         refreshState();
-        io.execute(this::loadLooks);
+        imports.execute(this::loadLooks);
+        if(state==null)monitor.usbIntent(getIntent());
+    }
+    @Override protected void onNewIntent(Intent intent){
+        super.onNewIntent(intent);
+        if(monitor!=null)monitor.usbIntent(intent);
+    }
+    @Override public void dump(String prefix,FileDescriptor fd,PrintWriter out,String[] args){
+        if(args!=null&&Arrays.asList(args).contains("framelut-usb")){
+            if(monitor!=null)out.print(monitor.history());
+            if(dir!=null){
+                File[] files=PhotoStore.history(dir);
+                out.println("FrameLUT cache="+files.length+" thumbnails="+recentViews.size()+" immersed="+immersed);
+                for(int i=0;i<Math.min(4,files.length);i++)out.println("FrameLUT recent bytes="+files[i].length());
+            }
+            return;
+        }
+        super.dump(prefix,fd,out,args);
     }
     @Override protected void onStart(){
         super.onStart();
@@ -130,7 +150,7 @@ public final class MainActivity extends Panel implements ReceiverService.Ui,Phot
         if(manager!=null)manager.dismiss();
         if(connection!=null)connection.dismiss();
         main.removeCallbacksAndMessages(null);
-        io.shutdown();colors.shutdownNow();thumbs.shutdownNow();
+        io.shutdown();imports.shutdownNow();colors.shutdownNow();thumbs.shutdownNow();
         super.onDestroy();
     }
     @Override public void onRequestPermissionsResult(int code,String[] permissions,int[] results){
@@ -161,6 +181,8 @@ public final class MainActivity extends Panel implements ReceiverService.Ui,Phot
         recent=group(false);
         scroller=new HorizontalScrollView(this);
         scroller.setHorizontalScrollBarEnabled(false);
+        scroller.setOnScrollChangeListener((v,x,y,prev,oldY)->scheduleLookIcons());
+        scroller.addOnLayoutChangeListener((v,l,t,r,b,ol,ot,or,ob)->scheduleLookIcons());
         lookRow=group(false);scroller.addView(lookRow);
         slider=new SeekBar(this);
         slider.setMax(100);slider.setProgress(amount);slider.setProgressTintList(ColorStateList.valueOf(ACCENT));
@@ -227,8 +249,7 @@ public final class MainActivity extends Panel implements ReceiverService.Ui,Phot
         boolean wide=landscape();
         overlay.attach(wide);
         emptyMark.setVisibility(wide?View.GONE:View.VISIBLE);
-        getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_FULLSCREEN
-                |View.SYSTEM_UI_FLAG_HIDE_NAVIGATION|View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY);
+        hideBars(getWindow());
     }
     @Override public void immersive(){
         immersed=!immersed;
@@ -329,7 +350,7 @@ public final class MainActivity extends Panel implements ReceiverService.Ui,Phot
         disablePin.setChecked(true);
         if(prefs.getString(ReceiverService.PIN,"").isEmpty())disablePin.setVisibility(View.GONE);
         add(body,label("保存后，下次登录使用新密码。请同步更新相机的用户信息设置。建议用专用密码，不要复用手机解锁码。",12,MUTED,false),MATCH,WRAP,0);
-        AlertDialog dialog=new AlertDialog.Builder(this).setTitle("修改 FTP 密码")
+        AlertDialog dialog=new Panel.Prompt(this).setTitle("修改 FTP 密码")
             .setView(body).setNegativeButton("取消",null).setPositiveButton("保存",null).create();
         dialog.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE|WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
         entry.requestFocus();
@@ -376,7 +397,7 @@ public final class MainActivity extends Panel implements ReceiverService.Ui,Phot
         }),WRAP,36,0);
         gap(body,8);
         add(body,label("保存后用于新的 FTP 登录。连续输错 5 次，登录会暂停 30 秒。",12,MUTED,false),MATCH,WRAP,0);
-        AlertDialog.Builder builder=new AlertDialog.Builder(this).setTitle("备用数字密码")
+        AlertDialog.Builder builder=new Panel.Prompt(this).setTitle("备用数字密码")
             .setView(body).setNegativeButton("取消",null)
             .setPositiveButton(old.isEmpty()?"启用":"保存",null);
         if(!old.isEmpty())builder.setNeutralButton("停用",(d,w)->{
@@ -420,7 +441,7 @@ public final class MainActivity extends Panel implements ReceiverService.Ui,Phot
     }
     void guide(){
         Sheet d=new Sheet("看片操作");
-        d.note("户外用一根 USB-C 线接相机，机身选「遥控拍摄/传输」和「仅拍摄装置」。点「USB → 取景并收图」，授权后等待卡槽就绪。机内 USB 流式传输只适合视频。");
+        d.note("用一根 USB-C 线接相机，机身选「遥控拍摄/传输」和「目的地＋拍摄装置」，传 JPEG。点「USB → 遥控拍摄/控制」，授权后等就绪，再按机身快门。「仅拍摄装置」也可从卡上收图。");
         d.note("轻点照片或上下轻扫，隐藏或唤回悬浮工具。双击或双指缩放，放大后可拖动。");
         d.note("竖屏顶部是操作栏，底部可选照片、切换 LUT 和调强度。横屏时照片条在左侧，操作栏在右侧。");
         d.note("点「横屏」或「竖屏」固定方向，长按恢复跟随手机传感器。系统自动旋转关闭时仍可四向转屏。");
@@ -433,7 +454,7 @@ public final class MainActivity extends Panel implements ReceiverService.Ui,Phot
         d.note("保存预览会在相册 Pictures/FrameLUT 新建 JPEG，长边最高 2560 像素，不含原片 EXIF。");
         gap(d.body,8);
         add(d.body,pill("清空应用内的照片缓存",TEXT,SOFT,()->{
-            new AlertDialog.Builder(this).setTitle("清空预览缓存？").setMessage("将清除应用内收到和导入的照片。相机储存卡、相册和 LUT 保持不变。")
+            new Panel.Prompt(this).setTitle("清空预览缓存？").setMessage("将清除应用内收到和导入的照片。相机储存卡、相册和 LUT 保持不变。")
               .setPositiveButton("清空",(di,w)->{d.dismiss();clearRecent();}).setNegativeButton("取消",null).show();
         }),MATCH,44,0);
         d.show();
@@ -446,7 +467,7 @@ public final class MainActivity extends Panel implements ReceiverService.Ui,Phot
         automatic=true;waiting=false;busy=false;
         for(File file:PhotoStore.history(dir))file.delete();
         icons.evictAll();plane.show(null,null,amount);empty.setVisibility(View.VISIBLE);
-        swatches.clear();
+        swatches.evictAll();
         photoLabel="尚无照片";immersed=false;overlay.setVisible(true,false);
         fillLookBar();fillHistory();refreshState();
     }
@@ -455,7 +476,9 @@ public final class MainActivity extends Panel implements ReceiverService.Ui,Phot
         LibraryData.received(this,file,"相机直连");
         main.removeCallbacks(scheduledPreview);pending=null;
         main.removeCallbacks(scheduledHistory);fillHistory();
-        if(automatic)showFile(file);
+        // While live, load just the thumbnail. Grade the full still once the
+        // user taps it or ends the session, instead of behind the live surface.
+        if(automatic&&!(monitor.remote()&&monitor.showing()))showFile(file);
         refreshState();
     }
     void refreshState(){
@@ -550,7 +573,7 @@ public final class MainActivity extends Panel implements ReceiverService.Ui,Phot
                     waiting=false;current=file;original=bit;rendered=null;
                     if(reviewed)library.viewed(file);
                     if(fresh)library.rememberLook(file,chosen);
-                    swatches.clear();
+                    swatches.evictAll();
                     plane.show(bit,null,amount);empty.setVisibility(View.GONE);
                     photoLabel=PhotoStore.label(file)+"   ·   "+dim[0]+" × "+dim[1];
                     markHistory();renderCurrent();updateLookIcons();dataChanged();
@@ -566,7 +589,8 @@ public final class MainActivity extends Panel implements ReceiverService.Ui,Phot
             LinearLayout item=add(lookRow,group(true),66,78,0);
             FrameLayout frame=add(item,new FrameLayout(this),66,54,0);pad(frame,3,3);
             ImageView icon=icon();frame.addView(icon,new FrameLayout.LayoutParams(MATCH,MATCH));
-            icon.setImageBitmap(swatches.containsKey(l.id)?swatches.get(l.id):sample(l));
+            Bitmap cached=swatches.get(l.id);
+            if(cached!=null||l.source==null)icon.setImageBitmap(cached!=null?cached:sample(l));
             lookImages.put(l.id,icon);lookItems.put(l.id,item);
             TextView title=add(item,label(l.name,11,TEXT,false),MATCH,23,0);
             title.setGravity(Gravity.CENTER);ellipsis(title);
@@ -575,8 +599,10 @@ public final class MainActivity extends Panel implements ReceiverService.Ui,Phot
             gap(lookRow,6);
         }
         overlay.layoutLooks();markLooks();updateLookIcons();
+        scheduleLookIcons();
     }
     Bitmap sample(Look l){
+        if(l.source!=null)return null; // populated by the thumbnail worker
         int w=120,h=92;
         int[] pixels=new int[w*h];
         for(int y=0;y<h;y++)for(int x=0;x<w;x++){
@@ -591,32 +617,73 @@ public final class MainActivity extends Panel implements ReceiverService.Ui,Phot
         l.apply(pixels,pixels.length);
         return Bitmap.createBitmap(pixels,w,h,Bitmap.Config.ARGB_8888);
     }
+    private final Runnable refreshIcons=this::updateLookIcons;
+    void scheduleLookIcons(){
+        main.removeCallbacks(refreshIcons);
+        main.postDelayed(refreshIcons,90);
+    }
+    // Drop off-screen bitmap references in both horizontal strips as well as
+    // bounding the memory cache. A pinned look remains in the strip.
+    void stripIds(HorizontalScrollView viewport,Map<String,ImageView> images,Set<String> ids){
+        int start=viewport.getScrollX()-dp(90),end=viewport.getScrollX()+viewport.getWidth()+dp(90);
+        int index=0;
+        for(Map.Entry<String,ImageView> entry:images.entrySet()){
+            ImageView image=entry.getValue();
+            View tile=(View)image.getParent().getParent();
+            if(tile.getWidth()==0?index<12:tile.getRight()>=start&&tile.getLeft()<=end)ids.add(entry.getKey());
+            else image.setImageDrawable(null);
+            index++;
+        }
+    }
     void updateLookIcons(){
+        if(closed)return;
         final int ticket=++thumbSeq;
-        if(original==null)return;
         Bitmap b=original;
-        List<Look> list=manager!=null&&!manager.photos?new ArrayList<>(looks):library.strip();
-        list.removeIf(l->swatches.containsKey(l.id));
+        Set<String> ids=new LinkedHashSet<>();
+        if(manager!=null&&!manager.photos){
+            ids.addAll(manager.pageLookIds());
+            manager.shelfLookIds(ids);
+        }
+        stripIds(scroller,lookImages,ids);
+        List<Look> list=new ArrayList<>();
+        for(String id:ids){
+            Look item=looks.get(id);
+            if(item==null)continue;
+            Bitmap cached=swatches.get(id);
+            if(cached!=null)setLookIcon(id,cached);
+            else list.add(item);
+        }
         if(list.isEmpty())return;
         thumbs.execute(()->{
             if(ticket!=thumbSeq||closed)return;
-            int d=Math.min(b.getWidth(),b.getHeight());
-            int tw=280,th=216;
-            Bitmap tiny=Bitmap.createBitmap(tw,th,Bitmap.Config.ARGB_8888);
-            int h=Math.max(1,d*th/tw),x=(b.getWidth()-d)/2,y=(b.getHeight()-h)/2;
-            new Canvas(tiny).drawBitmap(b,new Rect(x,y,x+d,y+h),new Rect(0,0,tw,th),new Paint(Paint.FILTER_BITMAP_FLAG));
-            for(Look l:list){
-                if(ticket!=thumbSeq||closed)return;
-                Bitmap icon=PhotoStore.render(tiny,l,()->false);
-                post(()->{
-                    if(ticket!=thumbSeq)return;
-                    swatches.put(l.id,icon);
-                    ImageView target=lookImages.get(l.id);
-                    if(target!=null)target.setImageBitmap(icon);
-                    if(manager!=null)manager.swatch(l.id,icon);
-                });
-            }
+            try{
+                Bitmap tiny=null;
+                if(b!=null){
+                    int d=Math.min(b.getWidth(),b.getHeight());
+                    int tw=200,th=154;
+                    tiny=Bitmap.createBitmap(tw,th,Bitmap.Config.ARGB_8888);
+                    int h=Math.max(1,d*th/tw),x=(b.getWidth()-d)/2,y=(b.getHeight()-h)/2;
+                    new Canvas(tiny).drawBitmap(b,new Rect(x,y,x+d,y+h),new Rect(0,0,tw,th),new Paint(Paint.FILTER_BITMAP_FLAG));
+                }
+                for(Look l:list){
+                    if(ticket!=thumbSeq||closed)return;
+                    Look table;
+                    try{table=lookStore.resolve(l);}catch(IOException bad){continue;}
+                    Bitmap icon=tiny==null?sample(table):PhotoStore.render(tiny,table,()->ticket!=thumbSeq||closed);
+                    if(icon==null)return;
+                    post(()->{
+                        if(ticket!=thumbSeq||looks.get(l.id)!=l)return;
+                        swatches.put(l.id,icon);
+                        setLookIcon(l.id,icon);
+                    });
+                }
+            }catch(OutOfMemoryError low){post(()->swatches.evictAll());}
         });
+    }
+    private void setLookIcon(String id,Bitmap icon){
+        ImageView target=lookImages.get(id);
+        if(target!=null)target.setImageBitmap(icon);
+        if(manager!=null)manager.swatch(id,icon);
     }
     void markLooks(){
         monitor.grade();
@@ -636,22 +703,45 @@ public final class MainActivity extends Panel implements ReceiverService.Ui,Phot
         slider.setEnabled(enabled);slider.setAlpha(enabled?1f:.32f);
         strengthValue.setAlpha(enabled?1f:.4f);
     }
-    void choose(Look l){
-        library.selected(l,current);
-        chosen=l;restoreId=l.id;
-        prefs.edit().putString("look",chosen.id).apply();
+    void choose(Look l){selectLook(l,true);}
+    private void selectLook(Look l,boolean record){
+        final int request=++choiceSeq;
+        requestedLook=l;
+        Look ready=lookStore.cached(l);
+        if(ready!=null){applyLook(l,ready,record);return;}
+        colors.execute(()->{
+            if(closed||request!=choiceSeq)return;
+            try{
+                Look table=lookStore.resolve(l);
+                post(()->{if(request==choiceSeq)applyLook(l,table,record);});
+            }catch(IOException|OutOfMemoryError failed){
+                post(()->{if(request==choiceSeq){requestedLook=null;toast("无法加载 LUT · "+l.name);}});
+            }
+        });
+    }
+    private void applyLook(Look l,Look table,boolean record){
+        requestedLook=null;
+        chosen=l;renderLook=table;restoreId=l.id;
+        if(record){
+            library.selected(l,current);
+            prefs.edit().putString("look",chosen.id).apply();
+        }
         markLooks();renderCurrent();
+    }
+    void removeLook(Look l){
+        if(requestedLook==l){choiceSeq++;requestedLook=null;}
+        looks.remove(l.id);lookStore.drop(l);
     }
     @Override public void moveLook(int by){
         List<Look> strip=library.strip();
-        int cur=Math.max(0,strip.indexOf(chosen));
+        int cur=Math.max(0,strip.indexOf(requestedLook!=null?requestedLook:chosen));
         choose(strip.get((cur+by+strip.size())%strip.size()));
     }
     void renderCurrent(){
         final int ticket=++renderSeq;
         if(original==null||waiting)return;
         Bitmap src=original;
-        Look look=chosen;
+        Look look=renderLook;
         if(look==Look.ORIGINAL){
             rendered=src;busy=false;plane.show(src,src,amount);refreshState();return;
         }
@@ -687,20 +777,18 @@ public final class MainActivity extends Panel implements ReceiverService.Ui,Phot
     @Override protected void onActivityResult(int code,int result,Intent data){
         super.onActivityResult(code,result,data);
         if(result!=RESULT_OK||data==null)return;
-        if(code==PICK_LUT&&data.getClipData()!=null){
+        if(code==PICK_LUT){
             ClipData batch=data.getClipData();
-            for(int i=0;i<Math.min(batch.getItemCount(),MAX_IMPORTS);i++){
-                Uri part=batch.getItemAt(i).getUri();
-                if(part!=null&&"content".equals(part.getScheme()))io.execute(()->importLook(part,true));
-            }
-            if(batch.getItemCount()>MAX_IMPORTS)toast("一次最多导入 "+MAX_IMPORTS+" 个 LUT");
+            Uri single=data.getData();
+            if(batch==null&&single==null)return;
+            if(batch!=null)toast("正在导入 "+batch.getItemCount()+" 个 LUT");
+            imports.execute(()->importLooks(batch,single));
             return;
         }
         if(data.getData()==null)return;
         Uri uri=data.getData();
         if(!"content".equals(uri.getScheme())){toast("请从系统文件中选择");return;}
-        if(code==PICK_LUT)io.execute(()->importLook(uri,false));
-        else if(code==PICK_PHOTO)io.execute(()->importPhoto(uri));
+        if(code==PICK_PHOTO)io.execute(()->importPhoto(uri));
     }
     void importPhoto(Uri uri){
         File temp=null;
@@ -718,49 +806,53 @@ public final class MainActivity extends Panel implements ReceiverService.Ui,Phot
         }catch(Exception problem){post(()->toast("导入失败，请选用 64 MB 内的照片"));}
         finally{if(temp!=null&&temp.exists())temp.delete();}
     }
-    static String baseName(String name){return name.substring(0,name.length()-5);}
     void loadLooks(){
-        File[] files=luts.listFiles((dir,name)->name.endsWith(".cube"));
-        if(files==null||files.length==0)return;
-        Arrays.sort(files);
-        List<Look> extra=new ArrayList<>();
-        for(File f:files){
-            if(closed||extra.size()>=MAX_IMPORTS)break;
-            try{extra.add(Look.read(f.getName(),baseName(f.getName()),new FileInputStream(f)));}
-            catch(IOException ignored){}
-        }
+        List<Look> extra=lookStore.list();
+        if(extra.isEmpty())return;
         post(()->{
-            looks.addAll(extra);
-            for(Look look:extra)if(look.id.equals(restoreId)){chosen=look;renderCurrent();}
+            for(Look item:extra)looks.put(item.id,item);
+            Look saved=looks.get(restoreId);
+            if(saved!=null&&saved.source!=null&&requestedLook==null)selectLook(saved,false);
             fillLookBar();dataChanged();
         });
     }
-    void importLook(Uri uri,boolean batch){
+    void importLooks(ClipData batch,Uri single){
+        int total=batch==null?1:batch.getItemCount();
+        List<Look> saved=new ArrayList<>();
+        long update=SystemClock.uptimeMillis();
+        String firstError=null;
+        for(int i=0;i<total&&!closed;i++){
+            Uri uri=batch==null?single:batch.getItemAt(i).getUri();
+            try{saved.add(importLook(uri));}
+            catch(Exception|OutOfMemoryError bad){
+                if(firstError==null)firstError=bad instanceof IOException&&bad.getMessage()!=null?bad.getMessage():"读取 LUT 失败";
+            }
+            if(i+1<total&&SystemClock.uptimeMillis()-update>5000){
+                int done=i+1;update=SystemClock.uptimeMillis();
+                post(()->toast("正在导入 LUT · "+done+" / "+total));
+            }
+        }
+        final String error=firstError;
+        post(()->{
+            if(saved.isEmpty()){toast(error==null?"未选择 LUT":error);return;}
+            for(Look item:saved)looks.put(item.id,item);
+            if(manager==null){
+                if(total==1)choose(saved.get(0));
+                else if(hasWindowFocus())openLibrary(false);
+            }else dataChanged();
+            toast(total==1?"已导入 LUT 库 · "+saved.get(0).name:
+                "已导入 "+saved.size()+" 个 LUT"+(error==null?"":"，失败 "+(total-saved.size())+" 个 · "+error));
+        });
+    }
+    Look importLook(Uri uri)throws IOException{
+        if(uri==null||!"content".equals(uri.getScheme()))throw new IOException("请从系统文件中选择");
         File temp=null;
         try{
             String name=displayName(uri,"Custom.cube");
             if(!name.toLowerCase(Locale.ROOT).endsWith(".cube"))throw new IOException("请选用 .cube 文件");
-            String base=baseName(name).replaceAll("[^\\p{L}\\p{Nd}_ .-]","_").trim();
-            if(base.isEmpty())base="Custom";
-            base=base.substring(0,Math.min(50,base.length()));
-            File[] files=luts.listFiles((f,s)->s.endsWith(".cube"));
-            if(files!=null&&files.length>=MAX_IMPORTS)throw new IOException("最多保留 "+MAX_IMPORTS+" 个自定义 LUT，请在 LUT 库内移除旧 LUT");
-            String id=base+".cube";
-            for(int i=2;new File(luts,id).exists();i++)id=base+" "+i+".cube";
             temp=File.createTempFile("look-",".part",luts);
-            PhotoStore.copy(getContentResolver().openInputStream(uri),temp,24L*1024*1024);
-            Look l=Look.read(id,baseName(id),new FileInputStream(temp));
-            if(!temp.renameTo(new File(luts,id)))throw new IOException("保存 LUT 失败");
-            post(()->{
-                looks.add(l);
-                if(!batch&&manager==null)choose(l);
-                if(batch&&manager==null)openLibrary(false);
-                dataChanged();
-                if(!batch)toast("已导入 LUT 库 · "+l.name);
-            });
-        }catch(Exception bad){
-            String msg=bad instanceof IOException&&bad.getMessage()!=null?bad.getMessage():"读取 LUT 失败";
-            post(()->toast(msg));
+            PhotoStore.copy(getContentResolver().openInputStream(uri),temp,LookStore.FILE_LIMIT);
+            return lookStore.install(temp,name);
         }finally{if(temp!=null&&temp.exists())temp.delete();}
     }
     void export(){

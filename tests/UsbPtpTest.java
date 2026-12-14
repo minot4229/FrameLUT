@@ -82,6 +82,22 @@ public final class UsbPtpTest {
         p.close();p.close();
         check(pipe.closeCount==1,"idempotent close");
     }
+    private static void directRead()throws Exception{
+        Cable pipe=new Cable();
+        UsbPtpPackets packets=new UsbPtpPackets(pipe,1024);
+        byte[] jpeg=new byte[2*262144+16384-12+513];
+        for(int i=0;i<jpeg.length;i++)jpeg[i]=(byte)(i*31+i/997);
+        byte[] body=packet(2,0x1009,0,jpeg);
+        int p=16384;
+        pipe.in.add(Arrays.copyOf(body,p));
+        for(int n:new int[]{262144,0,260096,2048}){
+            pipe.in.add(Arrays.copyOfRange(body,p,p+n));p+=n;
+        }
+        pipe.in.add(join(Arrays.copyOfRange(body,p,body.length),response(0x2001,0)));
+        PtpWire.Result result=packets.request(0x1009,null,jpeg.length,0xffffc001);
+        check(result.code==0x2001&&Arrays.equals(jpeg,result.data),"large direct read, short packet and joined response");
+        packets.close();
+    }
     private static void reject(byte[]...input)throws Exception{
         Cable pipe=new Cable();pipe.in.addAll(Arrays.asList(input));
         UsbPtpPackets p=new UsbPtpPackets(pipe,512);
@@ -119,6 +135,7 @@ public final class UsbPtpTest {
     }
     public static void main(String[] args)throws Exception{
         session();
+        directRead();
         byte[] valid=packet(2,0x1009,0,words(123));
         reject(words(-1,0x10090002,0)); // unbounded transfer
         reject(words(11,0x10090002,0));

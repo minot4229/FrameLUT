@@ -16,18 +16,23 @@ import static studio.framelut.LibraryOrder.*;
 
 /** A full-height local library. Sorting never changes the arrival order or quick strip. */
 final class LibraryDialog extends Dialog {
+    private static final int PAGE_SIZE=60;
     private final MainActivity a;
     final boolean photos;
     private final LibraryData data;
     private final String key;
     private final LinearLayout root,entries,top,filters;
+    private final LinearLayout pager;
+    private final TextView previous,pageLabel,next;
     private final ScrollView scroll;
     private final TextView count,groupButton,sortButton,direction,star,search;
     private final ImageButton viewMode;
     private final EditText query;
     private final QuickShelf shelf;
     private final Set<String> folded=new HashSet<>();
-    private final Map<String,ImageView> thumbnails=new HashMap<>();
+    private final Map<String,ImageView> thumbnails=new LinkedHashMap<>();
+    private Map<String,List<Item>> ordered=Collections.emptyMap();
+    private int total,page,pages;
     private final SimpleDateFormat shortDate=new SimpleDateFormat("MM/dd HH:mm",Locale.CHINA);
     private final SimpleDateFormat fullDate=new SimpleDateFormat("yyyy-MM-dd HH:mm",Locale.CHINA);
     private Group group;
@@ -41,8 +46,8 @@ final class LibraryDialog extends Dialog {
     private void refreshData(){
         if(!closed){
             if(dragging()){scheduleUpdate();return;}
+            if(!photos)shelfRefresh();
             rebuild(false);
-            if(!photos){shelfRefresh();a.updateLookIcons();}
         }
     }
     private boolean dragging(){return shelf!=null&&shelf.dragging();}
@@ -74,7 +79,7 @@ final class LibraryDialog extends Dialog {
             grid=!grid;
             data.db.edit().putBoolean(key+"grid",grid).apply();
             configure(root.getWidth()/a.getResources().getDisplayMetrics().density);
-            rebuild(true);
+            if(photos)rebuild(true);else renderPage(page,0);
         });
         search=button(top,"搜索",TEXT,46,this::toggleSearch);
         button(top,photos?"打开":"导入",ACCENT,46,()->{
@@ -109,12 +114,18 @@ final class LibraryDialog extends Dialog {
         entries=a.group(true);a.pad(entries,12,3);
         scroll.addView(entries,new ScrollView.LayoutParams(MATCH,WRAP));
         if(!photos){
+            pager=a.add(root,a.group(false),MATCH,43,0);a.pad(pager,12,0);
+            previous=button(pager,"上一页",ACCENT,76,()->renderPage(page-1,0));
+            pageLabel=button(pager,"",TEXT,0,this::jumpToPage);
+            next=button(pager,"下一页",ACCENT,76,()->renderPage(page+1,0));
             shelf=new QuickShelf(a,()->{
                 a.fillLookBar();
                 root.post(()->{if(!closed)rebuild(false);});
             });
             a.add(root,shelf,MATCH,WRAP,0);
-        }else shelf=null;
+        }else{
+            pager=null;previous=pageLabel=next=null;shelf=null;
+        }
         setContentView(root);
         configure(a.getResources().getConfiguration().screenWidthDp);
         root.addOnLayoutChangeListener((v,x,y,r,b,x0,y0,r0,b0)->{
@@ -150,13 +161,17 @@ final class LibraryDialog extends Dialog {
         ((ViewGroup)filters.getParent()).removeView(filters);
         if(wide)top.addView(filters,3,new LinearLayout.LayoutParams(a.dp(Math.min(394,width-334)),MATCH));
         else root.addView(filters,2,new LinearLayout.LayoutParams(MATCH,a.dp(48)));
-        getWindow().getDecorView().setSystemUiVisibility(wide?
-                View.SYSTEM_UI_FLAG_FULLSCREEN|View.SYSTEM_UI_FLAG_HIDE_NAVIGATION|View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY:
-                View.SYSTEM_UI_FLAG_VISIBLE);
+        Panel.hideBars(getWindow());
     }
     @Override public void show(){
+        Panel.prepareDialog(getWindow());
         super.show();
         getWindow().setLayout(MATCH,MATCH);
+        Panel.focusDialog(getWindow());
+    }
+    @Override public void onWindowFocusChanged(boolean focused){
+        super.onWindowFocusChanged(focused);
+        if(focused)Panel.hideBars(getWindow());
     }
     private TextView button(LinearLayout parent,String text,int color,int width,Runnable fn){
         TextView b=a.add(parent,a.pill(text,color,0,fn),width,37,width==0?1:0);
@@ -181,14 +196,14 @@ final class LibraryDialog extends Dialog {
     private void chooseGroup(){
         String[] labels=new String[Group.values().length];
         for(Group g:Group.values())labels[g.ordinal()]=g.label;
-        new AlertDialog.Builder(a).setTitle("分组方式").setSingleChoiceItems(labels,group.ordinal(),(d,index)->{
+        new Panel.Prompt(a).setTitle("分组方式").setSingleChoiceItems(labels,group.ordinal(),(d,index)->{
             group=Group.values()[index];folded.clear();changeOrder();d.dismiss();
         }).show();
     }
     private void chooseSort(){
         String[] labels=new String[Sort.values().length];
         for(Sort s:Sort.values())labels[s.ordinal()]=sortLabel(s);
-        new AlertDialog.Builder(a).setTitle(group==Group.NONE?"排序方式":"组内排序")
+        new Panel.Prompt(a).setTitle(group==Group.NONE?"排序方式":"组内排序")
             .setSingleChoiceItems(labels,sort.ordinal(),(d,index)->{
                 sort=Sort.values()[index];
                 descending=sort!=Sort.NAME&&sort!=Sort.STYLE;
@@ -220,34 +235,84 @@ final class LibraryDialog extends Dialog {
         star.setContentDescription(favorites?"已筛选收藏，点按查看全部":"仅看收藏");
     }
 
+    private void jumpToPage(){
+        EditText input=new EditText(a);
+        input.setInputType(InputType.TYPE_CLASS_NUMBER);
+        input.setHint("请输入 1 至 "+pages+" 的页码");
+        input.setText(String.valueOf(page+1));input.selectAll();
+        FrameLayout frame=new FrameLayout(a);a.pad(frame,22,6);
+        frame.addView(input,new FrameLayout.LayoutParams(MATCH,WRAP));
+        AlertDialog dialog=new Panel.Prompt(a).setTitle("跳转到指定页").setView(frame)
+            .setNegativeButton("取消",null).setPositiveButton("跳转",null).create();
+        dialog.show();
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
+            int target=0;
+            try{target=Integer.parseInt(input.getText().toString());}catch(NumberFormatException ignored){}
+            if(target<1||target>pages){input.setError("请输入 1 至 "+pages+" 的页码");return;}
+            dialog.dismiss();renderPage(target-1,0);
+        });
+    }
     private void rebuild(boolean reset){
         if(closed)return;
-        epoch++;
-        int offset=reset?0:scroll.getScrollY();
         filters();
         List<Item> all=data.all(photos);
-        int total=all.size();
+        total=all.size();
         String q=query.getText().toString().trim().toLowerCase(Locale.ROOT);
         all.removeIf(i->(favorites&&!i.favorite)||(!q.isEmpty()&&
                 !(i.name+" "+i.style+" "+i.origin).toLowerCase(Locale.ROOT).contains(q)));
         count.setText(all.size()==total?String.valueOf(total):all.size()+" / "+total);
+        // Sort the complete filtered catalogue once. Turning pages only rebuilds the visible cards.
+        ordered=sections(all,group,sort,descending);
+        renderPage(reset?0:page,reset?0:scroll.getScrollY());
+    }
+    private int slotsBefore(String section){
+        int n=0;
+        for(Map.Entry<String,List<Item>> part:ordered.entrySet()){
+            if(part.getKey().equals(section))break;
+            n+=folded.contains(part.getKey())?1:part.getValue().size();
+        }
+        return n;
+    }
+    private void renderPage(int requested,int scrollY){
+        if(closed)return;
+        epoch++;
+        if(!photos){
+            // A folded group occupies just one slot, even if it used to fill several pages.
+            pages=1+Math.max(0,slotsBefore(null)-1)/PAGE_SIZE;
+            page=Math.max(0,Math.min(requested,pages-1));
+            pager.setVisibility(pages>1?View.VISIBLE:View.GONE);
+            previous.setEnabled(page>0);previous.setAlpha(page>0?1f:.35f);
+            next.setEnabled(page+1<pages);next.setAlpha(page+1<pages?1f:.35f);
+            pageLabel.setText((page+1)+" / "+pages+" 页  ▾");
+            pageLabel.setContentDescription("第 "+(page+1)+" 页，共 "+pages+" 页，点按跳转");
+        }
+        int offset=requested==page?scrollY:0;
         entries.removeAllViews();thumbnails.clear();
-        if(all.isEmpty()){
+        if(ordered.isEmpty()){
             TextView note=a.add(entries,a.label(total==0?(photos?"还没有缓存的照片":"可导入 .cube 色表"):
                     favorites?"没有匹配的收藏，点星号可取消筛选":"没有匹配的结果",14,MUTED,false),MATCH,94,0);
             note.setGravity(Gravity.CENTER);
         }
         LinearLayout singles=null;
         int packed=0;
-        Map<String,List<Item>> sections=sections(all,group,sort,descending);
-        int perRow=grid&&sections.size()>1?Math.min(columns,sections.size()):columns;
+        int perRow=grid&&ordered.size()>1?Math.min(columns,ordered.size()):columns;
         int height=grid?tileHeight:wide?66:78;
-        for(Map.Entry<String,List<Item>> part:sections.entrySet()){
+        int skip=page*PAGE_SIZE,remaining=PAGE_SIZE;
+        for(Map.Entry<String,List<Item>> part:ordered.entrySet()){
             String name=part.getKey();
             List<Item> items=part.getValue();
+            int groupSize=items.size();
+            if(!photos){
+                if(remaining==0)break;
+                int slots=folded.contains(name)?1:groupSize;
+                if(skip>=slots){skip-=slots;continue;}
+                int take=Math.min(remaining,slots-skip);
+                items=items.subList(skip,skip+take);
+                remaining-=take;skip=0;
+            }
             // Small groups are common for presets. Share a row instead of leaving
             // half of the landscape list empty under each single-item heading.
-            if((grid||wide)&&group!=Group.NONE&&items.size()==1){
+            if((grid||wide)&&group!=Group.NONE&&groupSize==1){
                 if(singles==null)singles=a.add(entries,a.group(false),MATCH,height+(wide?36:44),0);
                 else a.gap(singles,8);
                 LinearLayout block=a.add(singles,a.group(true),0,MATCH,1);
@@ -260,7 +325,7 @@ final class LibraryDialog extends Dialog {
             }
             if(singles!=null){padRow(singles,packed,perRow);singles=null;packed=0;}
             if(group!=Group.NONE){
-                if(heading(entries,name,items.size()))continue;
+                if(heading(entries,name,groupSize))continue;
             }
             for(int start=0;start<items.size();start+=columns){
                 LinearLayout row=a.add(entries,a.group(false),MATCH,height,0);
@@ -276,6 +341,7 @@ final class LibraryDialog extends Dialog {
         a.gap(entries,8);
         int render=epoch;
         scroll.post(()->{if(render==epoch)scroll.scrollTo(0,offset);});
+        if(!photos&&a.manager==this)a.updateLookIcons();
     }
     private void padRow(LinearLayout row,int used,int target){
         for(int k=used;k<target;k++){a.gap(row,8);a.add(row,new Space(a),0,MATCH,1);}
@@ -292,7 +358,11 @@ final class LibraryDialog extends Dialog {
         a.add(section,a.label(amount+(hidden?"    ＋":"    −"),13,MUTED,false),WRAP,MATCH,0);
         a.action(section,(hidden?"展开 ":"收起 ")+name+" "+amount,()->{
             if(!folded.remove(name))folded.add(name);
-            rebuild(false);
+            if(photos)rebuild(false);
+            else{
+                int start=slotsBefore(name)/PAGE_SIZE;
+                renderPage(start,start==page?scroll.getScrollY():0);
+            }
         });
         return hidden;
     }
@@ -346,7 +416,7 @@ final class LibraryDialog extends Dialog {
         File f=photos?new File(a.dir,i.id):null;
         Look look=photos?null:data.find(i.id);
         if(!photos&&look==null)return;
-        boolean selected=photos?f.equals(a.current):look==a.chosen;
+        boolean selected=photos?f.equals(a.current):look.id.equals(a.chosen.id);
         LinearLayout card=a.add(row,a.group(true),0,MATCH,1);
         card.setSelected(selected);
         card.setBackground(a.box(PANEL,12,selected?ACCENT:0));
@@ -381,7 +451,7 @@ final class LibraryDialog extends Dialog {
         Look look=data.find(i.id);
         if(look==null)return;
         LinearLayout card=a.add(row,a.group(false),0,MATCH,1);
-        card.setBackground(a.box(PANEL,12,look==a.chosen?ACCENT:0));
+        card.setBackground(a.box(PANEL,12,look.id.equals(a.chosen.id)?ACCENT:0));
         a.pad(card,3,0);
         TextView handle=a.add(card,a.label("⠿",16,DIM,false),21,MATCH,0);
         handle.setGravity(Gravity.CENTER);
@@ -400,7 +470,10 @@ final class LibraryDialog extends Dialog {
         a.action(card,"应用 "+i.name+"，长按拖入快捷栏",()->{dismiss();a.choose(look);});
         shelf.source(card,look);
     }
+    Collection<String> pageLookIds(){return new ArrayList<>(thumbnails.keySet());}
+    void shelfLookIds(Set<String> ids){if(shelf!=null)shelf.visibleLookIds(ids);}
     void swatch(String id,Bitmap preview){
+        if(shelf!=null)shelf.swatch(id,preview);
         ImageView tile=thumbnails.get(id);
         if(tile!=null)tile.setImageBitmap(preview);
     }
@@ -432,12 +505,12 @@ final class LibraryDialog extends Dialog {
         a.add(sheet.body,a.pill(title,TEXT,SOFT,()->{sheet.dismiss();run.run();}),MATCH,45,0);
     }
     private void remove(Look l){
-        new AlertDialog.Builder(a).setTitle("移除 "+l.name+"？")
+        new Panel.Prompt(a).setTitle("移除 "+l.name+"？")
             .setMessage("将移除应用内色表和快捷栏位置。导入前的文件保留。")
             .setNegativeButton("取消",null).setPositiveButton("移除",(d,w)->{
                 if(!new File(a.luts,l.id).delete()){a.toast("移除失败");return;}
-                data.forget(l);a.looks.remove(l);a.swatches.remove(l.id);
-                if(a.chosen==l)a.choose(Look.ORIGINAL);
+                data.forget(l);a.removeLook(l);a.swatches.remove(l.id);
+                if(l.id.equals(a.chosen.id))a.choose(Look.ORIGINAL);
                 a.fillLookBar();shelfRefresh();rebuild(false);
             }).show();
     }
@@ -446,7 +519,7 @@ final class LibraryDialog extends Dialog {
         for(boolean photos:new boolean[]{false,true})for(Item other:data.all(photos))known.add(other.style);
         List<String> names=new ArrayList<>(known);
         names.add(0,"自定义风格…");names.add(0,photos?"自动 · 跟随上次使用的 LUT":"自动 · 根据名称分类");
-        new AlertDialog.Builder(a).setTitle("指定风格")
+        new Panel.Prompt(a).setTitle("指定风格")
             .setItems(names.toArray(new String[0]),(d,index)->{
                 if(index==1)customStyle(item);
                 else applyStyle(item,index==0?null:names.get(index));
@@ -457,7 +530,7 @@ final class LibraryDialog extends Dialog {
         input.setFilters(new InputFilter[]{new InputFilter.LengthFilter(24)});
         FrameLayout frame=new FrameLayout(a);a.pad(frame,22,6);
         frame.addView(input,new FrameLayout.LayoutParams(MATCH,WRAP));
-        AlertDialog dialog=new AlertDialog.Builder(a).setTitle("自定义风格").setView(frame)
+        AlertDialog dialog=new Panel.Prompt(a).setTitle("自定义风格").setView(frame)
             .setNegativeButton("取消",null).setPositiveButton("保存",null).create();
         dialog.show();
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
