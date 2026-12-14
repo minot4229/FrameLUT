@@ -82,9 +82,12 @@ public final class MainActivity extends Panel implements ReceiverService.Ui,Phot
     @Override protected void onCreate(Bundle state){
         super.onCreate(state);
         prefs=getSharedPreferences("settings",MODE_PRIVATE);
-        int orientation=prefs.getInt(SCREEN_MODE,ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED);
-        if(orientation==ActivityInfo.SCREEN_ORIENTATION_PORTRAIT||orientation==ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE)
-            setRequestedOrientation(orientation);
+        // An absent preference was the old "follow system" setting. Use the device
+        // sensors even if Android's auto-rotate switch is off. Keep manual choices.
+        int orientation=prefs.getInt(SCREEN_MODE,ActivityInfo.SCREEN_ORIENTATION_FULL_SENSOR);
+        if(orientation!=ActivityInfo.SCREEN_ORIENTATION_PORTRAIT&&orientation!=ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE)
+            orientation=ActivityInfo.SCREEN_ORIENTATION_FULL_SENSOR;
+        setRequestedOrientation(orientation);
         dir=PhotoStore.folder(this);
         luts=new File(getFilesDir(),"looks");luts.mkdirs();
         restoreId=prefs.getString("look","plain");
@@ -166,8 +169,8 @@ public final class MainActivity extends Panel implements ReceiverService.Ui,Phot
         pad(rotate,12,0);
         rotate.setOnLongClickListener(v->{
             prefs.edit().remove(SCREEN_MODE).apply();
-            setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED);
-            toast("已恢复跟随系统方向");
+            setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_FULL_SENSOR);
+            toast("已跟随手机传感器，无需开启系统自动旋转");
             return true;
         });
         FrameLayout.LayoutParams corner=new FrameLayout.LayoutParams(WRAP,dp(48),Gravity.TOP|Gravity.END);
@@ -256,14 +259,14 @@ public final class MainActivity extends Panel implements ReceiverService.Ui,Phot
     @Override public void onConfigurationChanged(Configuration config){
         super.onConfigurationChanged(config);
         if(overlay==null)return;
-        if(overlay.active!=landscape())immersed=false;
         responsive();
     }
     void responsive(){
         boolean wide=landscape();
         String target=wide?"竖屏":"横屏";
         rotate.setText(target);
-        rotate.setContentDescription("切换到"+target+"，长按跟随系统");
+        rotate.setContentDescription("切换到"+target+"，长按跟随手机传感器");
+        rotate.setVisibility(immersed||wide?View.GONE:View.VISIBLE);
         overlay.attach(wide);
         emptyMark.setVisibility(wide?View.GONE:View.VISIBLE);
         header.setVisibility(immersed||wide?View.GONE:View.VISIBLE);
@@ -467,7 +470,8 @@ public final class MainActivity extends Panel implements ReceiverService.Ui,Phot
     }
     void guide(){
         Sheet d=new Sheet("看片操作");
-          d.note("点预览右上角的「横屏」或「竖屏」切换并记住方向，长按恢复跟随系统。横屏时左侧选照片，底部选 LUT、调强度。上下轻扫画面或轻点可隐藏、唤回工具。");
+          d.note("点「横屏」或「竖屏」固定方向，长按恢复跟随手机传感器。系统自动旋转关闭时仍可四向转屏。轻点照片可唤回隐藏的按钮。");
+          d.note("横屏时左侧选照片，底部选 LUT、调强度。上下轻扫画面或轻点可隐藏、唤回工具。");
         d.note("轻点照片进入全屏，再点一次返回。双击或双指缩放，放大后可拖动。");
           d.note("左右滑动切换快捷栏里的 LUT，长按照片看原图。长按 LUT 打开 LUT 库，拖到底部快捷栏，点按栏位可移出。");
           d.note("两个库在「搜索」左边可切换图标和列表，分别记住视图、分组、组内排序和收藏筛选。点「⋯」可指定风格。");

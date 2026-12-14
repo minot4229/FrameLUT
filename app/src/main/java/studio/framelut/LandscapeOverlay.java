@@ -39,7 +39,7 @@ final class LandscapeOverlay {
         actions=panel(true,Gravity.END|Gravity.TOP,60,MATCH,0,12,12,94);
         actions.setPadding(0,a.dp(3),0,a.dp(3));
         TextView rotate=tool("竖屏",R.drawable.rotate,TEXT,a::toggleOrientation);
-        rotate.setContentDescription("切换到竖屏，长按跟随系统");
+        rotate.setContentDescription("切换到竖屏，长按跟随手机传感器");
         rotate.setOnLongClickListener(v->a.rotate.performLongClick());
         link=tool("相机",R.drawable.wide_camera,TEXT,()->{
             if(ReceiverService.active&&!a.direct.active())a.connectionPanel();else a.direct.open();
@@ -136,7 +136,6 @@ final class LandscapeOverlay {
             a.mix.addView(a.strengthValue,new LinearLayout.LayoutParams(a.dp(46),MATCH));
         }
         a.strengthValue.setTextColor(wide?ACCENT:TEXT);
-        a.rotate.setVisibility(wide?View.GONE:View.VISIBLE);
         FrameLayout.LayoutParams info=(FrameLayout.LayoutParams)a.status.getLayoutParams();
         info.bottomMargin=a.dp(wide?99:12);a.status.setLayoutParams(info);
         layoutHistory();layoutLooks();a.markLooks();updateActions();
