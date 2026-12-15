@@ -28,12 +28,12 @@ final class PhotoPicks {
     }
     static void keep(MainActivity a,File file){
         if(a.requestedLook!=null){a.toast("正在载入 LUT，请稍后重试");return;}
-        Look look=a.chosen;
-        int amount=a.amount;
+        LibraryData.Grade grade=a.library.grade(file);
+        if(grade==null){a.toast("照片的 LUT 不可用，请重新选择调色");return;}
         a.toast("正在保留照片和调色…");
         a.io.execute(()->{
             try{
-                new PickStore(a.getFilesDir()).keep(file,PhotoStore.label(file),look,amount);
+                new PickStore(a.getFilesDir()).keep(file,PhotoStore.label(file),grade.look,grade.amount);
                 a.post(()->a.toast("已保留到本机，清空缓存不会移除"));
             }catch(IOException|RuntimeException e){
                 String msg=file.isFile()?"保留失败，请检查存储空间和 LUT":"照片已从缓存移除";
@@ -57,7 +57,7 @@ final class PhotoPicks {
     private final Set<Pick> selected=new LinkedHashSet<>();
     private final Panel.Sheet sheet;
     private final LinearLayout rows;
-    private final TextView all,export,remove;
+    private final TextView all,export,share,remove;
     private volatile int epoch;
 
     private PhotoPicks(MainActivity a,List<Pick> items,String size){
@@ -66,13 +66,14 @@ final class PhotoPicks {
         sheet.dismissAction=()->epoch++;
         sheet.note(items.size()+" 张 · "+size+" · 仅存本机，卸载应用会移除。");
         if(items.isEmpty())sheet.note("回看照片时点「保留照片和调色」，即可单独保存收到的文件、LUT 和强度。");
-        else sheet.note("点缩略图查看调色。导出按收到或导入的尺寸生成 JPEG，不含原片 EXIF。");
+        else sheet.note("点缩略图查看调色。分享长边最高 2560 像素，导出按接收尺寸生成 JPEG，均不含原片 EXIF。");
         LinearLayout bar=a.add(sheet.body,a.group(false),MATCH,44,0);
         all=button(bar,"全选",TEXT,()->{
             if(selected.size()==items.size())selected.clear();else selected.addAll(items);
             render(currentPage);
         });
-        export=button(bar,"导出",ACCENT,()->exportSaved(selected));
+        share=button(bar,"分享",ACCENT,()->PhotoShare.saved(a,selected));
+        export=button(bar,"导出",TEXT,()->exportSaved(selected));
         remove=button(bar,"移除",TEXT,this::confirmRemove);
         if(items.isEmpty())bar.setVisibility(View.GONE);
         rows=a.add(sheet.body,a.group(true),MATCH,WRAP,0);
@@ -86,8 +87,9 @@ final class PhotoPicks {
     private void update(){
         all.setText(selected.size()==items.size()?"取消全选":"全选");
         all.setContentDescription(all.getText());
-        export.setText("导出 "+selected.size()+" 张");export.setContentDescription(export.getText());
-        for(TextView b:new TextView[]{export,remove}){
+        share.setText("分享 "+selected.size());share.setContentDescription("分享 "+selected.size()+" 张");
+        export.setContentDescription("导出 "+selected.size()+" 张");
+        for(TextView b:new TextView[]{share,export,remove}){
             b.setEnabled(!selected.isEmpty());b.setAlpha(selected.isEmpty()?.45f:1f);
         }
     }
@@ -118,7 +120,7 @@ final class PhotoPicks {
             a.thumbs.execute(()->{
                 if(ticket!=epoch||a.closed)return;
                 try{
-                    Bitmap thumb=PhotoStore.load(pick.source,216);
+                    Bitmap thumb=PhotoStore.graded(pick.source,216,pick.resolve(),pick.amount,()->ticket!=epoch||a.closed);
                     a.post(()->{if(ticket==epoch)image.setImageBitmap(thumb);});
                 }catch(IOException|RuntimeException|OutOfMemoryError ignored){}
             });
@@ -129,6 +131,7 @@ final class PhotoPicks {
         image.setAdjustViewBounds(true);image.setContentDescription(pick.name);
         AlertDialog dialog=new Panel.Prompt(a).setTitle(pick.grade()).setView(image)
             .setPositiveButton("导出 JPEG",(d,w)->exportSaved(Collections.singletonList(pick)))
+            .setNeutralButton("分享",(d,w)->PhotoShare.saved(a,Collections.singletonList(pick)))
             .setNegativeButton("返回",null).show();
         AtomicBoolean closed=new AtomicBoolean();
         dialog.setOnDismissListener(d->closed.set(true));

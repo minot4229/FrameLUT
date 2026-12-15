@@ -33,6 +33,7 @@ final class LookCompare extends Dialog {
         LinkedHashSet<Look> ordered=new LinkedHashSet<>(a.library.strip());
         ordered.addAll(a.looks.values());looks=new ArrayList<>(ordered);
         active=a.chosen;
+        levels.put(active,a.amount);
         reference=active==Look.ORIGINAL?looks.get(1):Look.ORIGINAL;
         page=looks.indexOf(active)/9;
         Window w=getWindow();w.setBackgroundDrawable(a.box(BG,0,0));
@@ -96,7 +97,7 @@ final class LookCompare extends Dialog {
     private void commit(){
         if(a.original!=still){a.toast("照片已更新，请重新试色");dismiss();return;}
         if(!images.containsKey(active))return;
-        a.library.strength(active,level(active));a.choose(active);dismiss();
+        a.choose(active,level(active));dismiss();
     }
     private void saveSheet(){
         if(!save.isEnabled())return;

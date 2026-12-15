@@ -9,6 +9,7 @@ import android.hardware.usb.UsbManager;
 import java.io.IOException;
 import java.util.HashSet;
 import java.util.Locale;
+import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 
 /** A USB host connection to Sony Remote. The caller owns USB permission. */
@@ -55,7 +56,7 @@ final class UsbPtp implements PtpTransport {
         return d!=null&&d.getVendorId()==SONY&&d.getProductId()==REMOTE_7M5&&supports(d);
     }
 
-    UsbPtp(UsbManager manager,UsbDevice device,Consumer<String> diagnostic)throws IOException{
+    UsbPtp(UsbManager manager,UsbDevice device,Consumer<String> diagnostic,BooleanSupplier connected)throws IOException{
         this.diagnostic=diagnostic;
         Ports ports=find(device);
         if(ports==null)throw new IOException("请在相机 USB 菜单选择「遥控拍摄/传输」");
@@ -73,6 +74,11 @@ final class UsbPtp implements PtpTransport {
                     try{return usb.bulkTransfer(input?ports.in:ports.out,bytes,offset,count,timeout);}
                     catch(RuntimeException ex){throw new IOException("USB 连接已中断，请检查线缆",ex);}
                 }
+                public boolean canRetryRead(){
+                    try{return connected.getAsBoolean()&&manager.hasPermission(device);}
+                    catch(SecurityException revoked){return false;}
+                }
+                public void diagnostic(String message){diagnostic.accept(message);}
                 public void close(){
                     try{usb.releaseInterface(ports.intf);}
                     catch(RuntimeException ignored){/* already detached */}
@@ -88,7 +94,7 @@ final class UsbPtp implements PtpTransport {
     @Override public PtpWire.Result request(int opcode,byte[] send,int maxReceive,int...params)throws IOException{
         // One record per response type, without device IDs, object handles or file contents.
         int property=opcode==SonyHost.PROPERTY&&params.length==1?params[0]:0;
-        boolean captured=(opcode==0x1008||opcode==0x1009)&&params.length==1&&params[0]==0xffffc001;
+        boolean captured=(opcode==0x1008||opcode==0x1009)&&params.length==1&&params[0]==SonyHost.CAPTURE;
         long start=captured?System.nanoTime():0;
         PtpWire.Result result=packets.request(opcode,send,maxReceive,params);
         if(captured&&opcode==0x1009&&result.code==0x2001){

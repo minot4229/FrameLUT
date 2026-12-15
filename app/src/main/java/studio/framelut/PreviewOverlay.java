@@ -13,9 +13,10 @@ final class PreviewOverlay {
     private final FrameLayout layer;
     private final LinearLayout rail,railTools,actions,extras,dock,looks,meter,readout;
     private final View divider;
+    private final PanelHandle railGrip,actionGrip,extraGrip,dockGrip;
     private final ScrollView strip;
     private final HorizontalScrollView timeline;
-    private final TextView follow,link,ftp,save,rotate,compare,keep,assist,library,level,usb,badge,parameters,status;
+    private final TextView follow,link,ftp,save,share,rotate,compare,bubbles,keep,assist,library,level,usb,badge,parameters,status;
     private final ValueAnimator fade=new ValueAnimator();
     private float shown=1f;
     private String exposure="",cameraState="";
@@ -53,11 +54,17 @@ final class PreviewOverlay {
             if(a.monitor.showing())a.monitor.latest();else a.export();
         });
         save.setContentDescription("保存预览");
+        share=tool("分享",R.drawable.share,TEXT,()->PhotoShare.current(a));
+        share.setContentDescription("分享调色照片");
         tool("更多",R.drawable.wide_more,TEXT,this::more);
         // Use the unoccupied fourth edge. It shares the overlay's gestures and fade.
         extras=panel();
         extra("工具",R.drawable.tools,ACCENT,this::tools);
         compare=extra("试色",R.drawable.view_grid,TEXT,this::compare);
+        bubbles=extra("气泡",R.drawable.bubbles,TEXT,()->a.openBubbles(false));
+        bubbles.setContentDescription("气泡试色");
+        bubbles.setTooltipText("场景推荐，长按随机试色");
+        bubbles.setOnLongClickListener(v->{a.openBubbles(true);return true;});
         keep=extra("保留",R.drawable.keep,TEXT,()->PhotoPicks.keepCurrent(a));
         keep.setOnLongClickListener(v->{PhotoPicks.show(a);return true;});
         assist=extra("辅助",R.drawable.scope,TEXT,a.monitor::openTools);
@@ -83,8 +90,26 @@ final class PreviewOverlay {
         readout=a.add(meter,a.group(false),MATCH,24,0);
         level=a.add(readout,a.label("强度",12,0xffc6c9cc,true),0,MATCH,1);
         readout.addView(a.strengthValue,new LinearLayout.LayoutParams(a.dp(50),MATCH));
+        railGrip=handle(rail,rail,"photos","照片栏");
+        actionGrip=handle(actions,actions,"actions","操作栏");
+        extraGrip=handle(extras,extras,"extras","工具栏");
+        dockGrip=handle(looks,dock,"looks","LUT 栏");
+        layer.addOnLayoutChangeListener((v,l,t,r,b,ol,ot,or,ob)->drawFraction(shown));
         fade.setInterpolator(new PathInterpolator(.2f,0,.15f,1));
         fade.addUpdateListener(v->drawFraction((float)v.getAnimatedValue()));
+    }
+
+    private PanelHandle handle(LinearLayout parent,View panel,String id,String name){
+        PanelHandle grip=new PanelHandle(a,panel,id,name,()->drawFraction(shown));
+        parent.addView(grip,0,new LinearLayout.LayoutParams(a.dp(28),MATCH));
+        return grip;
+    }
+    void resetPanels(){
+        android.content.SharedPreferences.Editor edit=a.prefs.edit();
+        for(PanelHandle grip:new PanelHandle[]{railGrip,actionGrip,extraGrip,dockGrip})grip.reset(edit);
+        edit.apply();
+        a.immersed=false;setVisible(true,false);
+        a.toast("已恢复横竖屏菜单栏位置并取消固定");
     }
 
     private TextView readout(String name,Runnable toggle){
@@ -125,9 +150,9 @@ final class PreviewOverlay {
     private void positionReadouts(){
         float edge=1f-shown;
         float y=-shown*a.dp(wide?36:76);
-        parameters.setTranslationX(wide?-edge*a.dp(82):0f);
+        parameters.setTranslationX(wide&&!railGrip.isSelected()?-edge*a.dp(82):0f);
         parameters.setTranslationY(y);
-        status.setTranslationX(wide?edge*a.dp(68):0f);
+        status.setTranslationX(wide&&!actionGrip.isSelected()?edge*a.dp(68):0f);
         status.setTranslationY(y);
         if(parameters.getVisibility()!=View.GONE)showReadout(parameters,parametersFolded);
         if(status.getVisibility()!=View.GONE)showReadout(status,statusFolded);
@@ -166,12 +191,15 @@ final class PreviewOverlay {
         Panel.Sheet sheet=a.new Sheet("工具");
         boolean photo=a.original!=null&&!a.monitor.showing();
         if(photo){
+            entry(sheet,"气泡试色   ·   场景推荐",()->a.openBubbles(false));
+            entry(sheet,"随机 LUT",()->a.openBubbles(true));
             entry(sheet,"LUT 试色   ·   九宫格与 A/B 对比",this::compare);
             entry(sheet,"保留照片和调色",()->PhotoPicks.keepCurrent(a));
             entry(sheet,"按接收尺寸导出 JPEG",()->PhotoPicks.exportCurrent(a));
         }else if(!a.monitor.showing())entry(sheet,"打开照片试色",()->a.pick(MainActivity.PICK_PHOTO));
         entry(sheet,"监看辅助",a.monitor::openTools);
         entry(sheet,"已保留的照片",()->PhotoPicks.show(a));
+        entry(sheet,"恢复菜单栏布局",this::resetPanels);
         entry(sheet,"导入 LUT 或 ZIP 色表包",()->a.pick(MainActivity.PICK_LUT));
         entry(sheet,"重新添加「中式公园 · 早八」10 款",a::restoreParkPack);
         sheet.note("保留的照片和调色存放在本机，清空预览缓存不会移除。");
@@ -191,6 +219,7 @@ final class PreviewOverlay {
         Panel.Sheet sheet=a.new Sheet("更多");
         if(a.monitor.showing())sheet.note(a.monitor.caption());else sheet.note(a.photoLabel);
         entry(sheet,"工具",this::tools);
+        entry(sheet,"恢复菜单栏布局",this::resetPanels);
         entry(sheet,"USB 监看",a.monitor::open);
         if(a.current!=null)sheet.note(a.chosen==Look.ORIGINAL?"原图":a.chosen.name+"    ·    强度 "+a.amount+"%");
         entry(sheet,"照片库",()->a.openLibrary(true));
@@ -210,7 +239,8 @@ final class PreviewOverlay {
         canSave=enabled;
         boolean direct=a.direct.active(),receiving=ReceiverService.active;
         boolean combined=wide&&receiving&&!direct;
-        link.setText(direct?(a.direct.ready()?"直连 "+a.direct.count:"连接中"):combined?"FTP":wide?"相机":"相机直连");
+        boolean compact=wide||a.getResources().getConfiguration().screenWidthDp<414;
+        link.setText(direct?(a.direct.ready()?"直连 "+a.direct.count:"连接中"):combined?"FTP":compact?"相机":"相机直连");
         link.setTextColor(a.direct.ready()||combined?OK:TEXT);
         link.setContentDescription(combined?"FTP 接收":"相机直连");
         ftp.setText(receiving?"FTP "+ReceiverService.received.get():"FTP");
@@ -225,8 +255,11 @@ final class PreviewOverlay {
         boolean clickable=watching?!a.recentViews.isEmpty():enabled;
         save.setEnabled(clickable);save.setAlpha(clickable?1f:.45f);
         boolean photo=a.original!=null&&!watching;
+        share.setVisibility(photo?View.VISIBLE:View.GONE);
+        share.setEnabled(enabled);share.setAlpha(enabled?1f:.45f);
         if((compare.getVisibility()==View.VISIBLE)!=photo){
             compare.setVisibility(photo?View.VISIBLE:View.GONE);
+            bubbles.setVisibility(photo?View.VISIBLE:View.GONE);
             keep.setVisibility(photo?View.VISIBLE:View.GONE);
             if(attached)arrangePanels();
         }
@@ -243,7 +276,7 @@ final class PreviewOverlay {
     }
     void monitorChanged(){
         readouts(a.monitor.cameraBar(),a.monitor.cameraSide());
-        badge.setVisibility(a.monitor.showing()?View.VISIBLE:View.GONE);
+        badge.setVisibility(!a.monitor.showing()?View.GONE:shown==0f?View.INVISIBLE:View.VISIBLE);
         if(a.monitor.showing()){
             String text=a.monitor.caption();
             if(!text.contentEquals(badge.getText())){badge.setText(text);badge.setContentDescription(text);}
@@ -259,6 +292,7 @@ final class PreviewOverlay {
         if(!attached||landscape!=wide){
             wide=landscape;attached=true;
             fade.cancel();
+            for(PanelHandle grip:new PanelHandle[]{railGrip,actionGrip,extraGrip,dockGrip})grip.orientation(wide);
             detach(a.recent);
             if(wide)strip.addView(a.recent,new ScrollView.LayoutParams(MATCH,WRAP));
             else timeline.addView(a.recent,new HorizontalScrollView.LayoutParams(WRAP,MATCH));
@@ -273,7 +307,7 @@ final class PreviewOverlay {
             // Landscape keeps the library action after the swatches. Portrait aligns it
             // with the photo library button in the floating row directly above.
             detach(library);
-            looks.addView(library,wide?1:0,new LinearLayout.LayoutParams(a.dp(60),a.dp(50)));
+            looks.addView(library,wide?2:1,new LinearLayout.LayoutParams(a.dp(60),a.dp(50)));
             rotate.setText(wide?"竖屏":"横屏");
             rotate.setContentDescription("切换到"+rotate.getText()+"，长按跟随手机传感器");
             ftp.setVisibility(wide?View.GONE:View.VISIBLE);
@@ -294,23 +328,26 @@ final class PreviewOverlay {
         dock.setOrientation(wide?LinearLayout.HORIZONTAL:LinearLayout.VERTICAL);
         dock.setGravity(Gravity.CENTER);
         int room=Math.max(0,height-106);
-        int count=compare.getVisibility()==View.VISIBLE?4:2;
+        int count=compare.getVisibility()==View.VISIBLE?5:2;
         extras.setOrientation(wide?LinearLayout.HORIZONTAL:LinearLayout.VERTICAL);
         a.pad(extras,wide?5:2,wide?3:5);
-        for(int i=0;i<extras.getChildCount();i++)
+        size(extraGrip,wide?28:MATCH,wide?MATCH:28,0);
+        size(actionGrip,wide?MATCH:28,wide?28:MATCH,0);
+        size(railGrip,wide?MATCH:28,wide?28:MATCH,0);
+        for(int i=1;i<extras.getChildCount();i++)
             size(extras.getChildAt(i),wide?0:MATCH,wide?MATCH:0,1);
         // Above the status readouts in portrait, opposite the LUT dock in landscape.
-        int extraHeight=Math.min(54*count+10,Math.max(0,height-300));
-        if(wide)position(extras,Gravity.TOP|Gravity.CENTER_HORIZONTAL,56*count+10,54,0,12,0,0);
+        int extraHeight=Math.min(54*count+38,Math.max(0,height-300));
+        if(wide)position(extras,Gravity.TOP|Gravity.CENTER_HORIZONTAL,56*count+38,54,0,12,0,0);
         else position(extras,Gravity.TOP|Gravity.END,54,extraHeight,0,82,12,0);
-        extras.setVisibility((wide?width<468:extraHeight<45*count)?View.GONE:View.VISIBLE);
+        extras.setVisibility((wide?width<Math.max(468,56*count+220):extraHeight<40*count+38)?View.GONE:View.VISIBLE);
         FrameLayout.LayoutParams chip=new FrameLayout.LayoutParams(WRAP,a.dp(32),Gravity.TOP|Gravity.CENTER_HORIZONTAL);
         chip.topMargin=a.dp(wide?18:80);
         if(wide&&width>=468){
             chip.gravity=Gravity.TOP|Gravity.START;
             chip.leftMargin=a.dp(94);
         }else if(!wide)chip.rightMargin=a.dp(58);
-        badge.setMaxWidth(a.dp(wide&&width>=468?Math.max(80,(width-56*count-10)/2-104):Math.max(100,width-104)));
+        badge.setMaxWidth(a.dp(wide&&width>=468?Math.max(80,(width-56*count-38)/2-104):Math.max(100,width-104)));
         badge.setLayoutParams(chip);
         FrameLayout.LayoutParams meta=new FrameLayout.LayoutParams(WRAP,WRAP,Gravity.LEFT|Gravity.CENTER_VERTICAL);
         meta.leftMargin=a.dp(wide?94:12);parameters.setLayoutParams(meta);
@@ -319,7 +356,7 @@ final class PreviewOverlay {
         status.setLayoutParams(sidePanel);
         positionReadouts();
         if(wide){
-            position(actions,Gravity.END|Gravity.TOP,60,room<258?MATCH:258,0,12,12,94);
+            position(actions,Gravity.END|Gravity.TOP,60,Math.min(room,share.getVisibility()==View.VISIBLE?330:286),0,12,12,94);
             position(rail,Gravity.START|Gravity.TOP,74,MATCH,12,12,0,94);
             position(dock,Gravity.START|Gravity.BOTTOM,MATCH,74,12,0,12,10);
         }else{
@@ -329,10 +366,11 @@ final class PreviewOverlay {
         }
         FrameLayout.LayoutParams info=(FrameLayout.LayoutParams)a.status.getLayoutParams();
         info.bottomMargin=a.dp(wide?99:211);a.status.setLayoutParams(info);
-        for(int i=0;i<actions.getChildCount();i++){
+        for(int i=1;i<actions.getChildCount();i++){
             TextView v=(TextView)actions.getChildAt(i);
             size(v,wide?MATCH:0,wide?0:MATCH,1);
-            int side=wide&&room<205?0:a.dp(21);
+            int cell=(room-34)/(share.getVisibility()==View.VISIBLE?6:5);
+            int side=wide?a.dp(cell<31?0:Math.min(21,cell-18)):a.dp(21);
             android.graphics.drawable.Drawable glyph=v.getCompoundDrawables()[1];
             if(glyph!=null&&glyph.getBounds().width()!=side){
                 glyph.setBounds(0,0,side,side);
@@ -351,10 +389,12 @@ final class PreviewOverlay {
         a.pad(readout,wide?6:0,0);
         size(level,wide?0:50,MATCH,wide?1:0);
         level.setGravity(wide?Gravity.START|Gravity.CENTER_VERTICAL:Gravity.CENTER);
+        drawFraction(shown);
     }
 
     void layoutHistory(){
         rail.setVisibility(wide||!a.recentViews.isEmpty()?View.VISIBLE:View.GONE);
+        drawFraction(shown);
         for(ImageView thumb:a.recentViews.values()){
             View frame=(View)thumb.getParent();
             LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(a.dp(wide?62:56),a.dp(wide?48:54));
@@ -408,17 +448,25 @@ final class PreviewOverlay {
     }
     private void drawFraction(float fraction){
         shown=fraction;
-        layer.setVisibility(shown==0f?View.INVISIBLE:View.VISIBLE);
-        layer.setAlpha(shown);
+        boolean any=railGrip.isSelected()||actionGrip.isSelected()||extraGrip.isSelected()||dockGrip.isSelected();
+        layer.setVisibility(shown==0f&&!any?View.INVISIBLE:View.VISIBLE);
+        layer.setAlpha(any?1f:shown);
         float edge=1f-shown;
-        rail.setTranslationX(wide?-edge*a.dp(34):0f);
-        rail.setTranslationY(wide?0f:edge*a.dp(26));
-        actions.setTranslationX(wide?edge*a.dp(30):0f);
-        actions.setTranslationY(wide?0f:-edge*a.dp(24));
-        extras.setTranslationX(wide?0f:edge*a.dp(30));
-        extras.setTranslationY(wide?-edge*a.dp(24):0f);
-        dock.setTranslationY(edge*a.dp(38));
+        animatePanel(rail,railGrip,any,wide?-34:0,wide?0:26);
+        animatePanel(actions,actionGrip,any,wide?30:0,wide?0:-24);
+        animatePanel(extras,extraGrip,any,wide?0:30,wide?-24:0);
+        animatePanel(dock,dockGrip,any,0,38);
+        fadeChild(badge,any?shown:1f);
         badge.setTranslationY(-edge*a.dp(24));
         positionReadouts();
+    }
+    private void animatePanel(View panel,PanelHandle grip,boolean any,int x,int y){
+        float amount=grip.isSelected()?1f:shown;
+        fadeChild(panel,any?amount:1f);
+        grip.slide((1-amount)*a.dp(x),(1-amount)*a.dp(y));
+    }
+    private void fadeChild(View panel,float alpha){
+        panel.setAlpha(alpha);
+        if(panel.getVisibility()!=View.GONE)panel.setVisibility(alpha==0f?View.INVISIBLE:View.VISIBLE);
     }
 }

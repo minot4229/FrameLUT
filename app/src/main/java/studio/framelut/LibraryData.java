@@ -24,6 +24,7 @@ final class LibraryData {
                 db.edit().putInt(key,a.prefs.getInt("amount",100)).apply();
             a.prefs.edit().remove("amount").apply();
         }
+        freezeLegacyGrades();
         long when=0;
         try{when=a.getPackageManager().getPackageInfo(a.getPackageName(),0).firstInstallTime;}
         catch(Exception ignored){}
@@ -67,15 +68,71 @@ final class LibraryData {
         String key=prefix(false,l.id);
         SharedPreferences.Editor e=db.edit();
         for(String k:db.getAll().keySet()){
-            if(k.startsWith(key)||k.startsWith("p/")&&k.endsWith("/lut")&&l.id.equals(db.getString(k,"")))e.remove(k);
+            if(k.startsWith(key))e.remove(k);
+            if(k.startsWith("p/")&&k.endsWith("/lut")&&l.id.equals(db.getString(k,"")))
+                putGrade(e,k.substring(0,k.length()-3),Look.ORIGINAL.id,0,"原图");
         }
         e.apply();
+        if(l.id.equals(a.restoreId)){
+            a.restoreId=Look.ORIGINAL.id;
+            a.prefs.edit().putString("look",a.restoreId).apply();
+        }
     }
 
     private static String prefix(boolean photo,String id){return (photo?"p/":"l/")+id+"/";}
+    // The cache filename includes the monotonic arrival stamp, even for repeated DSC names.
+    static final class Grade {
+        final Look look;
+        final int amount;
+        Grade(Look look,int amount){
+            this.look=look;
+            this.amount=look==Look.ORIGINAL?0:Math.max(0,Math.min(100,amount));
+        }
+        String title(){return look==Look.ORIGINAL?look.name:look.name+" · "+amount+"%";}
+    }
+    private static void putGrade(SharedPreferences.Editor edit,String key,String id,int amount,String style){
+        edit.putString(key+"lut",id).putInt(key+"amount",amount);
+        if(style!=null)edit.putString(key+"lastStyle",style);
+    }
+    private static int defaultAmount(SharedPreferences db,String id){
+        return Look.ORIGINAL.id.equals(id)?0:db.getInt(prefix(false,id)+"strength",100);
+    }
+    // Freeze old look-only records before the user can change a LUT's default strength.
+    private void freezeLegacyGrades(){
+        File[] history=PhotoStore.history(a.dir);
+        SharedPreferences.Editor edit=db.edit();
+        for(int i=0;i<history.length;i++){
+            String key=prefix(true,history[i].getName());
+            if(db.contains(key+"amount"))continue;
+            String id=db.getString(key+"lut",i==0?a.restoreId:Look.ORIGINAL.id);
+            putGrade(edit,key,id,defaultAmount(db,id),null);
+        }
+        edit.apply();
+    }
+    Grade grade(File file){
+        String key=prefix(true,file.getName());
+        String id=db.getString(key+"lut",Look.ORIGINAL.id);
+        Look look=find(id);
+        // The initial pack scan may still be running. Read only the descriptor here.
+        if(look==null&&a.loadingCatalogue&&id.endsWith(".cube")&&!id.contains("/")){
+            File cube=new File(a.luts,id);
+            if(cube.isFile()){look=new Look(cube);a.looks.put(id,look);}
+        }
+        return look==null?null:new Grade(look,db.getInt(key+"amount",defaultAmount(db,id)));
+    }
     static void received(Context ctx,File file,String source){
-        ctx.getSharedPreferences(DB,Context.MODE_PRIVATE).edit()
-                .putString(prefix(true,file.getName())+"origin",source).apply();
+        SharedPreferences db=ctx.getSharedPreferences(DB,Context.MODE_PRIVATE);
+        String key=prefix(true,file.getName());
+        String id=ctx.getSharedPreferences("settings",Context.MODE_PRIVATE).getString("look",Look.ORIGINAL.id);
+        SharedPreferences.Editor edit=db.edit().putString(key+"origin",source);
+        putGrade(edit,key,id,defaultAmount(db,id),null);
+        edit.apply();
+    }
+    void capture(File file,String source){
+        String key=prefix(true,file.getName());
+        SharedPreferences.Editor edit=db.edit().putString(key+"origin",source);
+        putGrade(edit,key,a.chosen.id,a.amount,style(a.chosen));
+        edit.apply();
     }
     void prune(File[] history){
         Set<String> live=new HashSet<>();
@@ -98,20 +155,21 @@ final class LibraryData {
                 .putLong(key+"last",System.currentTimeMillis()).apply();
     }
     void viewed(File photo){record(true,photo.getName());}
-    void selected(Look l,File photo){
+    void selected(Look l){
         if(l!=Look.ORIGINAL)record(false,l.id);
-        if(photo!=null)rememberLook(photo,l);
     }
-    void rememberLook(File file,Look l){
-        String key=prefix(true,file.getName());
-        db.edit().putString(key+"lut",l.id).putString(key+"lastStyle",style(l)).apply();
+    void edited(File file,Look l,int amount){
+        SharedPreferences.Editor edit=db.edit();
+        if(l!=Look.ORIGINAL)edit.putInt(prefix(false,l.id)+"strength",amount);
+        if(file!=null)putGrade(edit,prefix(true,file.getName()),l.id,amount,style(l));
+        edit.apply();
+        if(!a.restoreId.equals(l.id)){
+            a.restoreId=l.id;
+            a.prefs.edit().putString("look",l.id).apply();
+        }
     }
     int strength(Look l){
-        return l==Look.ORIGINAL?0:db.getInt(prefix(false,l.id)+"strength",100);
-    }
-    void strength(Look l,int value){
-        if(l!=Look.ORIGINAL&&value>=0&&value<=100)
-            db.edit().putInt(prefix(false,l.id)+"strength",value).apply();
+        return defaultAmount(db,l.id);
     }
     void packStrengths(Map<Look,Integer> defaults){
         if(defaults.isEmpty())return;

@@ -31,6 +31,13 @@ final class LibraryDialog extends Dialog {
     private final QuickShelf shelf;
     private final Set<String> folded=new HashSet<>();
     private final Map<String,ImageView> thumbnails=new LinkedHashMap<>();
+    private final LinkedHashSet<String> selection=new LinkedHashSet<>();
+    private final Map<String,TextView> checks=new LinkedHashMap<>();
+    private final Map<String,View> cards=new HashMap<>();
+    private final android.util.LruCache<String,Bitmap> graded=new android.util.LruCache<>(PhotoStore.MAX_COUNT);
+    private LinearLayout picks,selectionBar;
+    private TextView selectAll,share;
+    private boolean selecting;
     private Map<String,List<Item>> ordered=Collections.emptyMap();
     private int total,page,pages;
     private final SimpleDateFormat shortDate=new SimpleDateFormat("MM/dd HH:mm",Locale.CHINA);
@@ -125,8 +132,17 @@ final class LibraryDialog extends Dialog {
             a.add(root,shelf,MATCH,WRAP,0);
         }else{
             pager=null;previous=pageLabel=next=null;shelf=null;
-            LinearLayout picks=a.add(root,a.group(false),MATCH,48,0);a.pad(picks,12,0);
-            button(picks,"已保留的照片 · 批量导出",ACCENT,0,()->PhotoPicks.show(a)).setBackground(a.box(SOFT,12,0));
+            picks=a.add(root,a.group(false),MATCH,52,0);a.pad(picks,12,0);
+            button(picks,"已保留的照片",TEXT,0,()->PhotoPicks.show(a)).setBackground(a.box(SOFT,12,0));
+            a.gap(picks,8);
+            button(picks,"多选分享",BG,0,()->selectionMode(true)).setBackground(a.box(ACCENT,12,0));
+            selectionBar=a.add(root,a.group(false),MATCH,52,0);a.pad(selectionBar,12,0);
+            button(selectionBar,"取消",TEXT,62,()->selectionMode(false));
+            selectAll=button(selectionBar,"全选",TEXT,90,this::toggleAll);
+            a.gap(selectionBar,8);
+            share=button(selectionBar,"分享",BG,0,()->PhotoShare.recent(a,selection));
+            share.setBackground(a.box(ACCENT,12,0));
+            selectionBar.setVisibility(View.GONE);
         }
         setContentView(root);
         configure(a.getResources().getConfiguration().screenWidthDp);
@@ -142,6 +158,55 @@ final class LibraryDialog extends Dialog {
             if(a.manager==this)a.manager=null;
         });
         rebuild(true);
+    }
+    @Override public void onBackPressed(){
+        if(selecting)selectionMode(false);else super.onBackPressed();
+    }
+    private void selectionMode(boolean on){
+        selecting=on;
+        if(!on)selection.clear();
+        picks.setVisibility(on?View.GONE:View.VISIBLE);
+        selectionBar.setVisibility(on?View.VISIBLE:View.GONE);
+        rebuild(false);
+    }
+    private void toggle(String id){
+        if(!selection.remove(id))selection.add(id);
+        updateSelection();
+    }
+    private void toggleAll(){
+        if(selection.containsAll(checks.keySet()))selection.removeAll(checks.keySet());
+        else selection.addAll(checks.keySet());
+        updateSelection();
+    }
+    private void updateSelection(){
+        if(!selecting)return;
+        List<String> order=new ArrayList<>(selection);
+        for(Map.Entry<String,TextView> entry:checks.entrySet()){
+            String id=entry.getKey();
+            int index=order.indexOf(id);
+            TextView check=entry.getValue();
+            check.setText(index<0?"○":String.valueOf(index+1));
+            check.setTextColor(index<0?TEXT:BG);
+            check.setBackground(new android.graphics.drawable.InsetDrawable(
+                    a.box(index<0?0xbb101216:ACCENT,14,0),a.dp(4)));
+            View card=cards.get(id);
+            card.setSelected(index>=0);
+            card.setBackground(a.box(PANEL,12,index>=0?ACCENT:0));
+        }
+        boolean all=!checks.isEmpty()&&selection.containsAll(checks.keySet());
+        selectAll.setText(all?"取消全选":"全选");selectAll.setContentDescription(selectAll.getText());
+        selectAll.setEnabled(!checks.isEmpty());
+        share.setText("分享 "+selection.size()+" 张");share.setContentDescription(share.getText());
+        share.setEnabled(!selection.isEmpty());share.setAlpha(selection.isEmpty()?.45f:1f);
+    }
+    private void photoAction(View card,Item i,File f){
+        if(selecting){
+            cards.put(i.id,card);
+            a.action(card,"选择 "+i.name,()->toggle(i.id));
+        }else{
+            a.action(card,"回看 "+i.name,()->{dismiss();a.review(f);});
+            card.setOnLongClickListener(v->{selection.add(i.id);selectionMode(true);return true;});
+        }
     }
     private int columnCount(float width){
         if(grid)return Math.max(2,Math.min(7,(int)(width/116)));
@@ -258,6 +323,11 @@ final class LibraryDialog extends Dialog {
         if(closed)return;
         filters();
         List<Item> all=data.all(photos);
+        if(selecting){
+            Set<String> live=new HashSet<>();
+            for(Item i:all)live.add(i.id);
+            if(selection.retainAll(live))a.toast("已从选择中移除过期照片");
+        }
         total=all.size();
         String q=query.getText().toString().trim().toLowerCase(Locale.ROOT);
         all.removeIf(i->(favorites&&!i.favorite)||(!q.isEmpty()&&
@@ -289,7 +359,7 @@ final class LibraryDialog extends Dialog {
             pageLabel.setContentDescription("第 "+(page+1)+" 页，共 "+pages+" 页，点按跳转");
         }
         int offset=requested==page?scrollY:0;
-        entries.removeAllViews();thumbnails.clear();
+        entries.removeAllViews();thumbnails.clear();checks.clear();cards.clear();
         if(ordered.isEmpty()){
             TextView note=a.add(entries,a.label(total==0?(photos?"还没有缓存的照片":"可导入 .cube 或 .zip 色表包"):
                     favorites?"没有匹配的收藏，点星号可取消筛选":"没有匹配的结果",14,MUTED,false),MATCH,94,0);
@@ -340,6 +410,7 @@ final class LibraryDialog extends Dialog {
             }
         }
         if(singles!=null)padRow(singles,packed,perRow);
+        updateSelection();
         a.gap(entries,8);
         int render=epoch;
         scroll.post(()->{if(render==epoch)scroll.scrollTo(0,offset);});
@@ -382,17 +453,23 @@ final class LibraryDialog extends Dialog {
         b.setGravity(Gravity.CENTER);a.action(b,"管理 "+i.name,()->options(i));
     }
     private void loadPhoto(ImageView image,Item i,File f){
-        Bitmap bitmap=a.icons.get(i.id);
+        LibraryData.Grade grade=data.grade(f);
+        if(grade==null){image.setContentDescription("缺少 LUT");return;}
+        boolean raw=grade.look==Look.ORIGINAL||grade.amount==0;
+        String key=raw?i.id:i.id+"/"+grade.look.id+"/"+grade.amount;
+        android.util.LruCache<String,Bitmap> cache=raw?a.icons:graded;
+        Bitmap bitmap=cache.get(key);
         if(bitmap!=null)image.setImageBitmap(bitmap);
         else{
             int render=epoch;
             a.thumbs.execute(()->{
                 if(closed||epoch!=render||a.closed)return;
                 try{
-                    Bitmap loaded=PhotoStore.load(f,288);
-                    a.icons.put(i.id,loaded);
+                      Bitmap loaded=raw?PhotoStore.load(f,288):PhotoStore.graded(f,288,
+                              a.lookStore.resolve(grade.look),grade.amount,()->closed||epoch!=render||a.closed);
+                      cache.put(key,loaded);
                     a.post(()->{if(!closed&&epoch==render)image.setImageBitmap(loaded);});
-                }catch(Exception ignored){}
+                }catch(Exception|OutOfMemoryError ignored){}
             });
         }
     }
@@ -409,16 +486,21 @@ final class LibraryDialog extends Dialog {
         loadPhoto(a.add(card,a.icon(),78,54,0),i,f);
         LinearLayout text=a.add(card,a.group(true),0,54,1);a.pad(text,10,0);
         TextView name=a.add(text,a.label(i.name,14,TEXT,true),MATCH,28,0);a.ellipsis(name);
-        TextView summary=a.add(text,a.label(details(i),11,i.favorite?ACCENT:MUTED,false),MATCH,23,0);
-        a.ellipsis(summary);menu(card,i);
-        a.action(card,"回看 "+i.name,()->{dismiss();a.review(f);});
-        card.setOnLongClickListener(v->{options(i);return true;});
+        LibraryData.Grade grade=data.grade(f);
+        String title=grade==null?"缺少 LUT":grade.title();
+        TextView summary=a.add(text,a.label(title+"  ·  "+details(i),11,i.favorite?ACCENT:MUTED,false),MATCH,23,0);
+        a.ellipsis(summary);
+        if(selecting){
+            TextView check=a.add(card,a.label("",15,TEXT,true),36,36,0);
+            check.setGravity(Gravity.CENTER);checks.put(i.id,check);
+        }else menu(card,i);
+        photoAction(card,i,f);
     }
     private void iconCard(LinearLayout row,Item i){
         File f=photos?new File(a.dir,i.id):null;
         Look look=photos?null:data.find(i.id);
         if(!photos&&look==null)return;
-        boolean selected=photos?f.equals(a.current):look.id.equals(a.chosen.id);
+        boolean selected=photos?(selecting?selection.contains(i.id):f.equals(a.current)):look.id.equals(a.chosen.id);
         LinearLayout card=a.add(row,a.group(true),0,MATCH,1);
         card.setSelected(selected);
         card.setBackground(a.box(PANEL,12,selected?ACCENT:0));
@@ -428,8 +510,7 @@ final class LibraryDialog extends Dialog {
         preview.addView(image,new FrameLayout.LayoutParams(MATCH,MATCH));
         if(photos){
             loadPhoto(image,i,f);
-            a.action(card,"回看 "+i.name,()->{dismiss();a.review(f);});
-            card.setOnLongClickListener(v->{options(i);return true;});
+            photoAction(card,i,f);
         }else{
             loadLook(image,look);
             a.action(card,"应用 "+i.name+"，长按拖入快捷栏",()->{dismiss();a.choose(look);});
@@ -438,16 +519,23 @@ final class LibraryDialog extends Dialog {
             badge(preview,pinned?"✓":"＋",pinned?OK:TEXT,Gravity.START,
                     (pinned?"移出快捷栏 ":"加入快捷栏 ")+i.name,()->pin(look));
         }
-        badge(preview,"⋯",TEXT,Gravity.END,"管理 "+i.name,()->options(i));
-        TextView name=a.add(card,a.label((i.favorite?"★ ":"")+i.name,12,selected||i.favorite?ACCENT:TEXT,true),MATCH,25,0);
+        String caption=i.name;
+        if(selecting){
+            TextView check=badge(preview,"",TEXT,Gravity.END,"选择 "+i.name,()->toggle(i.id));
+            check.setTextSize(14);checks.put(i.id,check);
+            LibraryData.Grade grade=data.grade(f);
+            caption=grade==null?"缺少 LUT":grade.title();
+        }else badge(preview,"⋯",TEXT,Gravity.END,"管理 "+i.name,()->options(i));
+        TextView name=a.add(card,a.label((i.favorite?"★ ":"")+caption,12,selected&&!selecting||i.favorite?ACCENT:TEXT,true),MATCH,25,0);
         name.setGravity(Gravity.CENTER);a.pad(name,3,0);a.ellipsis(name);
     }
-    private void badge(FrameLayout preview,String text,int color,int side,String desc,Runnable fn){
+    private TextView badge(FrameLayout preview,String text,int color,int side,String desc,Runnable fn){
         TextView chip=a.label(text,17,color,true);
         chip.setGravity(Gravity.CENTER);
         chip.setBackground(new android.graphics.drawable.InsetDrawable(a.box(0xbb101216,13,0),a.dp(5)));
         preview.addView(chip,new FrameLayout.LayoutParams(a.dp(36),a.dp(36),Gravity.TOP|side));
         a.action(chip,desc,fn);
+        return chip;
     }
     private void lookCard(LinearLayout row,Item i){
         Look look=data.find(i.id);
@@ -498,8 +586,12 @@ final class LibraryDialog extends Dialog {
                 if(i.id.endsWith(".cube"))option(sheet,"从 LUT 库移除",()->remove(look));
             }
         }else{
-            option(sheet,"保留照片和当前调色",()->PhotoPicks.keep(a,new File(a.dir,i.id)));
-            sheet.note("当前调色为 "+a.chosen.name+(a.chosen==Look.ORIGINAL?"":" · "+a.amount+"%")+"。保留会单独存一份文件和调色。收藏仅用于筛选，旧缓存仍会清理。");
+            File file=new File(a.dir,i.id);
+            LibraryData.Grade grade=data.grade(file);
+            sheet.note("这张照片的调色  ·  "+(grade==null?"缺少 LUT":grade.title()));
+            option(sheet,"分享调色照片",()->PhotoShare.recent(a,Collections.singleton(i.id)));
+            option(sheet,"保留这张照片和调色",()->PhotoPicks.keep(a,file));
+            sheet.note("保留会单独存一份文件和调色。收藏仅用于筛选，旧缓存仍会清理。");
         }
         sheet.show();
     }
@@ -509,7 +601,7 @@ final class LibraryDialog extends Dialog {
     }
     private void remove(Look l){
         new Panel.Prompt(a).setTitle("移除 "+l.name+"？")
-            .setMessage("将移除应用内色表和快捷栏位置。导入前的文件保留。")
+            .setMessage("将移除应用内色表和快捷栏位置。使用它的缓存照片会恢复原图，已保留的版本不受影响。")
             .setNegativeButton("取消",null).setPositiveButton("移除",(d,w)->{
                 if(!new File(a.luts,l.id).delete()){a.toast("移除失败");return;}
                 data.forget(l);a.removeLook(l);a.swatches.remove(l.id);

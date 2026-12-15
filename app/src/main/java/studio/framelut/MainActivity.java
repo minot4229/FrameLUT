@@ -37,6 +37,8 @@ public final class MainActivity extends Panel implements ReceiverService.Ui,Phot
     LibraryData library;
     LibraryDialog manager;
     LookCompare comparison;
+    LookBubbles bubbles;
+    PhotoShare sharing;
     final android.util.LruCache<String,Bitmap> icons=new android.util.LruCache<>(50);
     SharedPreferences prefs;
     LinearLayout recent,lookRow,empty;
@@ -111,9 +113,10 @@ public final class MainActivity extends Panel implements ReceiverService.Ui,Phot
         fillLookBar();
         fillHistory();
         File[] items=PhotoStore.history(dir);
-        if(items.length>0){lastSeen=ReceiverService.last;showFile(items[0],false,false);}
+        if(items.length>0){lastSeen=ReceiverService.last;showFile(items[0],false);}
         refreshState();
         imports.execute(()->loadLooks(false));
+        io.execute(()->ShareProvider.purge(this));
         if(state==null)monitor.usbIntent(getIntent());
     }
     @Override protected void onNewIntent(Intent intent){
@@ -130,6 +133,15 @@ public final class MainActivity extends Panel implements ReceiverService.Ui,Phot
             }
             return;
         }
+        if(args!=null&&Arrays.asList(args).contains("framelut-bubbles")){
+            if(bubbles==null){out.println("FrameLUT bubbles closed");return;}
+            Set<String> visible=new HashSet<>();
+            bubbles.field.visibleIds(visible);
+            int ready=0;
+            for(String id:visible)if(swatches.get(id)!=null)ready++;
+            out.println("FrameLUT bubbles loaded="+ready+"/"+visible.size()+" recommended="+bubbles.recommended.size());
+            return;
+        }
         super.dump(prefix,fd,out,args);
     }
     @Override protected void onStart(){
@@ -139,6 +151,7 @@ public final class MainActivity extends Panel implements ReceiverService.Ui,Phot
         updated(f!=null&&f.exists()&&!f.equals(lastSeen)?f:null);
     }
     @Override protected void onStop(){
+        if(sharing!=null)sharing.cancel();
         monitor.stop();
         if(ReceiverService.screen==this)ReceiverService.screen=null;
         if(direct.active())direct.disconnect("应用已退到后台，请重新连接");
@@ -150,6 +163,7 @@ public final class MainActivity extends Panel implements ReceiverService.Ui,Phot
         direct.close();
         if(manager!=null)manager.dismiss();
         if(comparison!=null)comparison.dismiss();
+        if(bubbles!=null)bubbles.dismiss();
         if(connection!=null)connection.dismiss();
         main.removeCallbacksAndMessages(null);
         io.shutdown();imports.shutdownNow();colors.shutdownNow();thumbs.shutdownNow();
@@ -195,7 +209,8 @@ public final class MainActivity extends Panel implements ReceiverService.Ui,Phot
         slider.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){
             public void onProgressChanged(SeekBar s,int p,boolean user){
                 amount=p;strengthValue.setText(p+"%");plane.amount(p);monitor.grade();
-                if(user)library.strength(chosen,amount);
+                if(user&&!waiting&&requestedLook==null)
+                    library.edited(monitor.showing()?null:current,chosen,amount);
             }
             public void onStartTrackingTouch(SeekBar s){}
             public void onStopTrackingTouch(SeekBar s){}
@@ -239,7 +254,7 @@ public final class MainActivity extends Panel implements ReceiverService.Ui,Phot
         automatic=!automatic;
         if(automatic){
             File[] fs=PhotoStore.history(dir);
-            if(fs.length>0)showFile(fs[0],true,false);
+            if(fs.length>0)showFile(fs[0],true);
         }else{main.removeCallbacks(scheduledPreview);pending=null;}
         refreshState();
     }
@@ -426,6 +441,14 @@ public final class MainActivity extends Panel implements ReceiverService.Ui,Phot
         pad(val,0,7);val.setGravity(Gravity.CENTER_VERTICAL|Gravity.END);
         return val;
     }
+    void openBubbles(boolean random){
+        if(bubbles!=null)return;
+        if(original==null||monitor.showing()){toast("请先打开或回看一张照片");return;}
+        if(waiting||loadingCatalogue||requestedLook!=null){toast("请等照片和色表载入完成");return;}
+        if(automatic)toggleFollow();
+        bubbles=new LookBubbles(this,random);
+        bubbles.show();
+    }
     void openLibrary(boolean photos){
         if(manager!=null)return;
         manager=new LibraryDialog(this,photos);
@@ -439,15 +462,18 @@ public final class MainActivity extends Panel implements ReceiverService.Ui,Phot
         if(!file.isFile()){toast("照片已从缓存移除");dataChanged();return;}
         monitor.review();
         automatic=false;main.removeCallbacks(scheduledPreview);pending=null;
-        showFile(file,true,false);refreshState();
+        showFile(file,true);refreshState();
     }
     void guide(){
         Sheet d=new Sheet("看片操作");
         d.note("用一根 USB-C 线接相机，机身选「遥控拍摄/传输」和「目的地＋拍摄装置」，传 JPEG。点「USB → 遥控拍摄/控制」，授权后等就绪，再按机身快门。「仅拍摄装置」也可从卡上收图。");
         d.note("轻点照片或上下轻扫，隐藏或唤回悬浮工具。双击或双指缩放，放大后可拖动。");
+        d.note("按住菜单栏的四点手柄拖动。轻点手柄变橙色，收起其他工具时仍保留这一栏。再点解除固定。「更多 → 恢复菜单栏布局」可重置位置和固定状态。");
         d.note("竖屏顶部是操作栏，底部可选照片、切换 LUT 和调强度。横屏时照片条在左侧，操作栏在右侧。");
         d.note("「工具」在竖屏右边、横屏上方，跟随照片和 LUT 条一起收起。点「试色」并排比较不同 LUT，点「辅助」查看监看工具。");
-        d.note("「保留」将照片和调色单独存到本机。点「工具 → 已保留的照片」可批量导出，卸载应用会清除保留的文件。");
+        d.note("点「气泡」根据场景推荐三款 LUT。拖动、捏合气泡，点选试色。点「随机」换一款，按住照片看原图，点「应用」才写入调色。长按「气泡」可直接随机试色。");
+        d.note("每张照片单独记住 LUT 和强度。点「分享」可发送当前调色的 JPEG，也可在照片库长按照片，按顺序多选分享。");
+        d.note("「保留」将照片和调色单独存到本机。点「工具 → 已保留的照片」可批量分享或导出，卸载应用会清除保留的文件。");
         d.note("点「横屏」或「竖屏」固定方向，长按恢复跟随手机传感器。系统自动旋转关闭时仍可四向转屏。");
         d.note("在照片上左右滑动切换 LUT，长按看原图。点「更多」可查看文件名和尺寸、打开本机照片或导入 LUT。");
         d.note("长按快捷栏中的 LUT 打开 LUT 库。长按库中的条目可拖到底部快捷栏，点按栏位可移出。");
@@ -477,7 +503,7 @@ public final class MainActivity extends Panel implements ReceiverService.Ui,Phot
     }
     void onDirectPhoto(File file){
         monitor.photoReceived();
-        LibraryData.received(this,file,"相机直连");
+        library.capture(file,"相机直连");
         main.removeCallbacks(scheduledPreview);pending=null;
         main.removeCallbacks(scheduledHistory);fillHistory();
         // While live, load just the thumbnail. Grade the full still once the
@@ -491,7 +517,7 @@ public final class MainActivity extends Panel implements ReceiverService.Ui,Phot
         String active=linked?"相机已连":"等待相机";
         boolean live=direct.active();
         emptyConnect.setText(on?"查看 FTP":"FTP 收图");
-        boolean canSave=original!=null&&!waiting&&!busy&&rendered!=null;
+        boolean canSave=original!=null&&!waiting&&!busy&&requestedLook==null&&rendered!=null;
         overlay.updateActions(canSave);
         String state=waiting?"正在载入…":busy?"正在调色…":pending!=null?"已收到 "+count+" 张":!ReceiverService.error.isEmpty()&&on?ReceiverService.error:"";
         status.setText(state);status.setVisibility(state.isEmpty()||monitor.showing()?View.GONE:View.VISIBLE);
@@ -562,28 +588,29 @@ public final class MainActivity extends Panel implements ReceiverService.Ui,Phot
         }
         overlay.revealSelection();
     }
-    void showFile(File file){showFile(file,false,true);}
-    void showFile(File file,boolean reviewed,boolean fresh){
+    void showFile(File file){showFile(file,false);}
+    void showFile(File file,boolean reviewed){
         if(file==null)return;
         final int ticket=++loadSeq;
-        renderSeq++;waiting=true;busy=false;refreshState();
+        renderSeq++;waiting=true;busy=false;slider.setEnabled(false);refreshState();
         io.execute(()->{
             if(ticket!=loadSeq||closed)return;
             try{
                 Bitmap bit=PhotoStore.load(file,PhotoStore.LONG_EDGE);
                 int[] dim=PhotoStore.dimensions(file);
                 post(()->{
-                    if(ticket!=loadSeq)return;
+                    if(ticket!=loadSeq){bit.recycle();return;}
                     waiting=false;current=file;original=bit;rendered=null;
                     if(reviewed)library.viewed(file);
-                    if(fresh)library.rememberLook(file,chosen);
                     swatches.evictAll();
                     plane.show(bit,null,amount);empty.setVisibility(View.GONE);
                     photoLabel=PhotoStore.label(file)+"   ·   "+dim[0]+" × "+dim[1];
-                    markHistory();renderCurrent();updateLookIcons();dataChanged();
+                    markHistory();
+                    if(monitor.showing()){markLooks();renderCurrent();}else restorePhoto();
+                    updateLookIcons();dataChanged();
                 });
             }catch(Exception|OutOfMemoryError problem){
-                post(()->{if(ticket==loadSeq){waiting=false;busy=false;toast("照片已过期或无法解码");refreshState();}});
+                post(()->{if(ticket==loadSeq){waiting=false;busy=false;toast("照片已过期或无法解码");markLooks();renderCurrent();refreshState();}});
             }
         });
     }
@@ -648,7 +675,8 @@ public final class MainActivity extends Panel implements ReceiverService.Ui,Phot
             ids.addAll(manager.pageLookIds());
             manager.shelfLookIds(ids);
         }
-        stripIds(scroller,lookImages,ids);
+        if(bubbles!=null)bubbles.field.visibleIds(ids);
+        else stripIds(scroller,lookImages,ids);
         List<Look> list=new ArrayList<>();
         for(String id:ids){
             Look item=looks.get(id);
@@ -688,6 +716,7 @@ public final class MainActivity extends Panel implements ReceiverService.Ui,Phot
         ImageView target=lookImages.get(id);
         if(target!=null)target.setImageBitmap(icon);
         if(manager!=null)manager.swatch(id,icon);
+        if(bubbles!=null)bubbles.field.swatch(id,icon);
     }
     void markLooks(){
         monitor.grade();
@@ -703,34 +732,49 @@ public final class MainActivity extends Panel implements ReceiverService.Ui,Phot
                     scroller.smoothScrollTo(Math.max(0,x-width/2+item.getWidth()/2),0);
             });
         }
-        boolean enabled=chosen!=Look.ORIGINAL;
+        boolean enabled=chosen!=Look.ORIGINAL&&!waiting&&requestedLook==null;
         slider.setEnabled(enabled);slider.setAlpha(enabled?1f:.32f);
         strengthValue.setAlpha(enabled?1f:.4f);
     }
-    void choose(Look l){selectLook(l,true);}
-    private void selectLook(Look l,boolean record){
+    void restorePhoto(){
+        if(current==null||waiting)return;
+        LibraryData.Grade saved=library.grade(current);
+        if(saved==null){
+            toast("这张照片的 LUT 不可用，预览已切回原图");
+            selectLook(Look.ORIGINAL,0,false);
+        }else selectLook(saved.look,saved.amount,false);
+    }
+    void choose(Look l){choose(l,l==chosen?amount:library.strength(l));}
+    void choose(Look l,int level){
+        if(waiting){toast("请等照片载入完成");return;}
+        selectLook(l,level,true);
+    }
+    private void selectLook(Look l,int level,boolean record){
         final int request=++choiceSeq;
+        // Bind the edit to the visible still, never to the previous frame under live view.
+        if(record)library.edited(monitor.showing()?null:current,l,level);
         requestedLook=l;
         Look ready=lookStore.cached(l);
-        if(ready!=null){applyLook(l,ready,record);return;}
+        if(ready!=null){applyLook(l,ready,level,record);return;}
+        slider.setEnabled(false);refreshState();
         colors.execute(()->{
             if(closed||request!=choiceSeq)return;
             try{
                 Look table=lookStore.resolve(l);
-                post(()->{if(request==choiceSeq)applyLook(l,table,record);});
-            }catch(IOException|OutOfMemoryError failed){
-                post(()->{if(request==choiceSeq){requestedLook=null;toast("无法加载 LUT · "+l.name);}});
+                post(()->{if(request==choiceSeq)applyLook(l,table,level,record);});
+            }catch(IOException|RuntimeException|OutOfMemoryError failed){
+                post(()->{if(request==choiceSeq){
+                    applyLook(Look.ORIGINAL,Look.ORIGINAL,0,false);
+                    toast("无法加载 LUT · "+l.name+"，预览已切回原图");
+                }});
             }
         });
     }
-    private void applyLook(Look l,Look table,boolean record){
+    private void applyLook(Look l,Look table,int level,boolean record){
         requestedLook=null;
-        chosen=l;renderLook=table;restoreId=l.id;
-        slider.setProgress(library.strength(l));
-        if(record){
-            library.selected(l,current);
-            prefs.edit().putString("look",chosen.id).apply();
-        }
+        chosen=l;renderLook=table;
+        slider.setProgress(level);
+        if(record)library.selected(l);
         markLooks();renderCurrent();
     }
     void removeLook(Look l){
@@ -802,8 +846,8 @@ public final class MainActivity extends Panel implements ReceiverService.Ui,Phot
             temp=File.createTempFile("local-",".part",dir);
             PhotoStore.copy(getContentResolver().openInputStream(uri),temp,PhotoFtp.LIMIT);
             File file=PhotoStore.publish(temp,name);
-            LibraryData.received(this,file,"本机导入");
             post(()->{
+                library.capture(file,"本机导入");
                 main.removeCallbacks(scheduledPreview);pending=null;
                 automatic=!ReceiverService.active;
                 fillHistory();showFile(file);
@@ -849,7 +893,8 @@ public final class MainActivity extends Panel implements ReceiverService.Ui,Phot
                 else if(restore)toast("中式公园 · 早八的 10 款 LUT 已加入快捷栏");
             }
             Look saved=looks.get(restoreId);
-            if(!restore&&saved!=null&&saved.source!=null&&requestedLook==null)selectLook(saved,false);
+            if(!restore&&saved!=null&&saved.source!=null&&requestedLook==null&&current==null&&!waiting)
+                selectLook(saved,library.strength(saved),false);
             fillLookBar();dataChanged();
         });
     }
@@ -894,7 +939,7 @@ public final class MainActivity extends Panel implements ReceiverService.Ui,Phot
         }finally{if(temp.exists())temp.delete();}
     }
     void export(){
-        if(waiting||busy||original==null||rendered==null||picking)return;
+        if(waiting||busy||requestedLook!=null||original==null||rendered==null||picking)return;
         Bitmap start=original,end=rendered;
         int level=amount;
         picking=true;

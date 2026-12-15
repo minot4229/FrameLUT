@@ -4,8 +4,8 @@ $bin=Join-Path $ToolHome 'jdk\bin'
 $out=Join-Path $PSScriptRoot 'build\tests'
 $src=Join-Path $PSScriptRoot 'app\src\main\java\studio\framelut'
 New-Item -ItemType Directory -Path $out -Force | Out-Null
-$classes = 'Look','LookStore','LookPack','PickStore','PhotoFtp','PtpTransport','PtpWire','UsbPtpPackets','SonyLive','SonyFocus','SonyInfo','SonyPhotos','SonyHost','CameraAccount','LibraryOrder','UsbDiscovery','UvcModes','SonyMjpeg','MjpegQueue' | ForEach-Object { "$src\$_.java" }
-$tests = 'CoreTest','LookStoreTest','LookPackTest','PickStoreTest','PtpWireTest','SonyPhotosTest','CameraAccountTest','LibraryOrderTest','MonitorLutTest','UsbPtpTest','SonyLiveTest','UsbDiscoveryTest','UvcModesTest','SonyMjpegTest','MjpegQueueTest'
+$classes = 'Look','LookStore','LookPack','PickStore','PhotoFtp','PtpTransport','PtpWire','UsbPtpPackets','SonyLive','SonyFocus','SonyInfo','SonyPhotos','SonyHost','CameraAccount','LibraryOrder','SceneGuide','BubbleLens','UsbDiscovery','UvcModes','SonyMjpeg','MjpegQueue' | ForEach-Object { "$src\$_.java" }
+$tests = 'CoreTest','LookStoreTest','LookPackTest','PickStoreTest','PtpWireTest','SonyPhotosTest','CameraAccountTest','LibraryOrderTest','SceneGuideTest','BubbleLensTest','MonitorLutTest','UsbPtpTest','SonyLiveTest','UsbDiscoveryTest','UvcModesTest','SonyMjpegTest','MjpegQueueTest'
 $sources = $tests | ForEach-Object { "$PSScriptRoot\tests\$_.java" }
 & "$bin\javac.exe" -encoding UTF-8 -d $out @classes @sources
 if ($LASTEXITCODE -ne 0) {throw 'Test compilation failed'}

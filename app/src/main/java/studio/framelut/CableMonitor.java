@@ -640,6 +640,7 @@ final class CableMonitor {
         if(sheet!=null)sheet.dismiss();
         if(s.lastJpeg!=null&&a.automatic&&!a.closed&&!a.isFinishing()&&!s.lastJpeg.equals(a.current))
             a.showFile(s.lastJpeg);
+        else if(s.visible&&!a.closed&&!a.isFinishing())a.restorePhoto();
         if(a.current==null&&a.immersed)a.immersive();
         a.refreshState();
     }
@@ -847,7 +848,7 @@ final class CableMonitor {
         }
         public void failed(String reason){fail(reason);}
         private void watch(){
-            try(UsbPtp wire=new UsbPtp(usb,device,this::diagnostic)){
+            try(UsbPtp wire=new UsbPtp(usb,device,this::diagnostic,()->!stopped()&&attached(device))){
                 if(!stopped())new SonyPhotos(wire,this,new SonyLive(wire,this)).watch(card,lastOnly);
             }catch(IOException e){
                 a.main.postDelayed(()->{
@@ -905,12 +906,11 @@ final class CableMonitor {
                     }
                     file=PhotoStore.publish(part,"FrameLUT-Test-"+System.currentTimeMillis()+".jpg");
                 }
-                LibraryData.received(a,file,"模拟拍照");
                 a.post(()->{
+                    a.library.capture(file,"模拟拍照");
                     a.fillHistory();
                     if(stopped())return;
                     lastJpeg=file;received++;
-                    a.library.rememberLook(file,a.chosen);
                     a.review(file);
                     a.toast("模拟照片已加入照片库，点「监看」继续测试");
                 });

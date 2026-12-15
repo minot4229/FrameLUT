@@ -34,6 +34,7 @@ public final class UsbPtpTest {
         int maxWrite=16384;
         byte[] expect() {byte[] bytes=out.toByteArray();out.reset();return bytes;}
         @Override public void close(){closeCount++;}
+        @Override public boolean canRetryRead(){return true;}
         @Override public int transfer(boolean input,byte[] data,int pos,int count,int timeout)throws IOException{
             check(timeout>0&&timeout<=4000,"unbounded USB transfer");
             if(input){
@@ -98,6 +99,81 @@ public final class UsbPtpTest {
         check(result.code==0x2001&&Arrays.equals(jpeg,result.data),"large direct read, short packet and joined response");
         packets.close();
     }
+    // A failed bulk IN can leave the next bytes available, or it can lose bytes.
+    // A second GetObject could consume the next shot in the camera's queue.
+    private static final class InterruptedRead extends Cable {
+        final byte[] bytes;
+        int cursor,failAt,failures=1,lost,errors,attempts,largestAfterError;
+        boolean attached=true;
+        final ArrayDeque<String> log=new ArrayDeque<>();
+        InterruptedRead(byte[] source,int at){bytes=source;failAt=at;}
+        @Override public boolean canRetryRead(){return attached;}
+        @Override public void diagnostic(String message){log.add(message);}
+        @Override public int transfer(boolean input,byte[] dst,int pos,int count,int timeout)throws IOException{
+            if(!input)return super.transfer(false,dst,pos,count,timeout);
+            check(timeout>0&&timeout<=4000,"unbounded IN timeout");
+            attempts++;
+            if(errors>0)largestAfterError=Math.max(largestAfterError,count);
+            if(cursor>=failAt&&errors<failures){errors++;cursor+=lost;return -1;}
+            if(cursor>=bytes.length)return super.transfer(true,dst,pos,count,timeout);
+            int n=Math.min(bytes.length-cursor,count);
+            if(cursor<failAt)n=Math.min(n,failAt-cursor);
+            System.arraycopy(bytes,cursor,dst,pos,n);cursor+=n;return n;
+        }
+    }
+    private static void interruptedCapture()throws Exception{
+        byte[] jpeg=new byte[2*1024*1024+37];
+        for(int i=0;i<jpeg.length;i++)jpeg[i]=(byte)(i*17+i/811);
+        jpeg[0]=-1;jpeg[1]=-40;jpeg[jpeg.length-2]=-1;jpeg[jpeg.length-1]=-39;
+        byte[] data=packet(2,0x1009,0,jpeg),stream=join(data,response(0x2001,0));
+        int handle=0xffffc001;
+        for(int at:new int[]{0,16384,16384+262144,data.length-127,data.length,data.length+5}){
+            InterruptedRead pipe=new InterruptedRead(stream,at);
+            UsbPtpPackets p=new UsbPtpPackets(pipe,1024);
+            PtpWire.Result result=p.request(0x1009,null,jpeg.length,handle);
+            check(result.code==0x2001&&Arrays.equals(result.data,jpeg),"JPEG changed after IN failure at "+at);
+            check(pipe.errors==1&&pipe.largestAfterError<=16384,"missing small-read fallback");
+            check(pipe.log.size()==1&&pipe.log.peek().contains("返回 -1"),"missing transfer diagnostics");
+            check(Arrays.equals(pipe.expect(),packet(1,0x1009,0,words(handle))),"replayed capture");
+            check(pipe.closeCount==0,"closed on transient read");
+            byte[] frame={-1,-40,-1,42,-1,-39};
+            pipe.in.add(join(packet(2,0x1009,1,frame),response(0x2001,1)));
+            PtpWire.Result next=p.request(0x1009,null,1024,0xffffc002);
+            check(next.code==0x2001&&Arrays.equals(frame,next.data),"next live frame lost sync");
+            check(Arrays.equals(pipe.expect(),packet(1,0x1009,1,words(0xffffc002))),"incorrect next transaction");
+            p.close();
+        }
+        System.out.println("PASS: one failed USB IN during JPEG, exact bytes, no command replay, next preview");
+    }
+    private static void failedIn(InterruptedRead pipe,int op,int handle)throws Exception{
+        UsbPtpPackets p=new UsbPtpPackets(pipe,1024);
+        try{p.request(op,null,65536,handle);throw new AssertionError("damaged transaction returned data");}
+        catch(IOException expected){check(expected.getMessage().contains(Integer.toHexString(op)),"no opcode");}
+        check(pipe.closeCount==1,"failed capture must close the session");
+        check(Arrays.equals(pipe.expect(),packet(1,op,0,words(handle))),"failed command replayed");
+    }
+    private static void interruptedFailures()throws Exception{
+        byte[] body=packet(2,0x1009,0,new byte[32768]);
+        byte[] bytes=join(body,response(0x2001,0));
+        InterruptedRead twice=new InterruptedRead(bytes,0);twice.failures=2;
+        failedIn(twice,0x1009,0xffffc001);
+        check(twice.attempts==2,"unbounded retries");
+        InterruptedRead detach=new InterruptedRead(bytes,0);detach.attached=false;
+        failedIn(detach,0x1009,0xffffc001);
+        check(detach.attempts==1,"read after detach or cancellation");
+        for(int lost:new int[]{1,12,1024}){
+            InterruptedRead partial=new InterruptedRead(bytes,16384);partial.lost=lost;
+            failedIn(partial,0x1009,0xffffc001);
+        }
+        failedIn(new InterruptedRead(join(body,response(0x2001,1)),16384),0x1009,0xffffc001);
+        InterruptedRead live=new InterruptedRead(bytes,0);
+        failedIn(live,0x1009,0xffffc002);
+        check(live.attempts==1,"retried live view");
+        InterruptedRead info=new InterruptedRead(bytes,0);
+        failedIn(info,0x1008,0xffffc001);
+        check(info.attempts==1,"retried object info");
+        System.out.println("PASS: repeated IN errors, detach, missing bytes, wrong response ID and retry scope");
+    }
     private static void reject(byte[]...input)throws Exception{
         Cable pipe=new Cable();pipe.in.addAll(Arrays.asList(input));
         UsbPtpPackets p=new UsbPtpPackets(pipe,512);
@@ -136,6 +212,8 @@ public final class UsbPtpTest {
     public static void main(String[] args)throws Exception{
         session();
         directRead();
+        interruptedCapture();
+        interruptedFailures();
         byte[] valid=packet(2,0x1009,0,words(123));
         reject(words(-1,0x10090002,0)); // unbounded transfer
         reject(words(11,0x10090002,0));

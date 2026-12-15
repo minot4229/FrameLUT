@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="studio.framelut.sharetest">
+    <uses-sdk android:minSdkVersion="29" android:targetSdkVersion="34"/>
+    <application android:testOnly="true" android:label="FrameLUT 试色与分享测试" android:allowBackup="false" android:theme="@style/Theme.FrameLUT">
+        <activity android:name="studio.framelut.MainActivity" android:exported="false"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden"/>
+        <provider android:name="studio.framelut.ShareProvider" android:authorities="studio.framelut.sharetest.share"
+            android:exported="false" android:grantUriPermissions="true"/>
+    </application>
+    <instrumentation android:name="studio.framelut.ShareTest" android:targetPackage="studio.framelut.sharetest"/>
+</manifest>

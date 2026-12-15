@@ -12,7 +12,8 @@ import java.util.concurrent.TimeUnit;
 final class SonyHost {
     static final int PROPERTY=0x9251,DESTINATION=0xd222,READY=0xd215,QUALITY=0xd26a;
     static final int BOTH=0x11,CARD=0x10,HOST=1;
-    private static final int OK=0x2001,CAPTURE=0xffffc001,LIMIT=64*1024*1024;
+    static final int CAPTURE=0xffffc001;
+    private static final int OK=0x2001,LIMIT=64*1024*1024;
     private final PtpTransport wire;
     private final SonyPhotos.Sink sink;
     private final SonyLive live;
