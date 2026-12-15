@@ -87,7 +87,8 @@ public final class MainActivity extends Panel implements ReceiverService.Ui,Phot
         // Both orientations must be fullscreen for Android's fast rotation path.
         // Scope the request to the preview window, leaving system animation scales alone.
         WindowManager.LayoutParams preview=getWindow().getAttributes();
-        preview.flags|=WindowManager.LayoutParams.FLAG_FULLSCREEN;
+        // Only visible windows keep the screen on, regardless of camera or FTP state.
+        preview.flags|=WindowManager.LayoutParams.FLAG_FULLSCREEN|WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON;
         preview.rotationAnimation=WindowManager.LayoutParams.ROTATION_ANIMATION_JUMPCUT;
         getWindow().setAttributes(preview);
         prefs=getSharedPreferences("settings",MODE_PRIVATE);
@@ -515,14 +516,11 @@ public final class MainActivity extends Panel implements ReceiverService.Ui,Phot
         boolean on=ReceiverService.active, linked=ReceiverService.clients>0;
         int count=ReceiverService.received.get();
         String active=linked?"相机已连":"等待相机";
-        boolean live=direct.active();
         emptyConnect.setText(on?"查看 FTP":"FTP 收图");
         boolean canSave=original!=null&&!waiting&&!busy&&requestedLook==null&&rendered!=null;
         overlay.updateActions(canSave);
         String state=waiting?"正在载入…":busy?"正在调色…":pending!=null?"已收到 "+count+" 张":!ReceiverService.error.isEmpty()&&on?ReceiverService.error:"";
         status.setText(state);status.setVisibility(state.isEmpty()||monitor.showing()?View.GONE:View.VISIBLE);
-        if(on||live||monitor.active())getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-        else getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         if(connection!=null){
             serviceButton.setText(on?"停止接收":"开始接收");serviceButton.setContentDescription(serviceButton.getText());
             serviceButton.setBackground(box(on?SOFT:ACCENT,22,0));serviceButton.setTextColor(on?TEXT:BG);

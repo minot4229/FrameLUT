@@ -21,6 +21,10 @@ public final class ShareTest extends Instrumentation {
     private boolean snapshots;
     private final BlockingQueue<Intent> outgoing=new LinkedBlockingQueue<>();
     private static void check(boolean ok,String message){if(!ok)throw new AssertionError(message);}
+    private static void checkScreenOn(Window window){
+        check((window.getAttributes().flags&WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)!=0,
+                "visible FrameLUT window should keep the screen on");
+    }
     private void ui(Runnable r)throws Exception{
         FutureTask<Void> task=new FutureTask<>(r,null);
         runOnMainSync(task);task.get();
@@ -169,6 +173,7 @@ public final class ShareTest extends Instrumentation {
     private void previewBubbles(File file)throws Exception{
         tap("气泡试色");bubbleReady();
         ui(()->{
+            checkScreenOn(a.bubbles.getWindow());
             Set<String> ids=new HashSet<>();
             for(Look look:a.bubbles.recommended)
                 check(look!=Look.ORIGINAL&&a.looks.get(look.id)==look&&ids.add(look.id),"invalid recommendation");
@@ -314,6 +319,7 @@ public final class ShareTest extends Instrumentation {
         c.getSharedPreferences("settings",0).edit().clear().putString("look","Red.cube").putInt("amount",42).commit();
         c.getSharedPreferences("catalog_v1",0).edit().clear().putString("p/"+one.getName()+"/lut","Red.cube").commit();
         launch();ready(three);
+        ui(()->{a.refreshState();checkScreenOn(a.getWindow());});
         previewHandles();
         previewBubbles(three);
         ui(()->{
@@ -338,6 +344,7 @@ public final class ShareTest extends Instrumentation {
         tap("分享调色照片");
         verify(51);
         ui(()->a.openLibrary(true));
+        ui(()->checkScreenOn(a.manager.getWindow()));
         tap("多选分享");
         tap("选择 Third.jpg");
         tap("选择 DSC.jpg");

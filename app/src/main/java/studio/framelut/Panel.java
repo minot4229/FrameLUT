@@ -27,7 +27,7 @@ class Panel extends Activity {
         }
     }
     static void prepareDialog(Window w){
-        w.addFlags(WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE);
+        w.addFlags(WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE|WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         hideBars(w);
     }
     static void focusDialog(Window w){

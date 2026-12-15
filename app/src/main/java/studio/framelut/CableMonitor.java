@@ -265,8 +265,6 @@ final class CableMonitor {
             remoteButton.setText(photo);remoteButton.setContentDescription(photo);
             String title=value==Target.VIDEO?"等待索尼视频中 · 点此取消":"等待并启动索尼 USB 视频";
             waitButton.setText(title);waitButton.setContentDescription(title);
-            if(waiting())dialog.getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-            else dialog.getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         }
         void toggleWaiting(Target value){
             waiting(discovery.target()==value?Target.NONE:value);
