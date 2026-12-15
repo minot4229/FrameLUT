@@ -14,6 +14,8 @@ final class LookStore {
     };
     LookStore(File directory){this.directory=directory;}
 
+    File stagingFile()throws IOException{return File.createTempFile("look-",".part",directory);}
+
     List<Look> list(){
         List<Look> items=new ArrayList<>();
         File[] files=directory.listFiles((dir,name)->name.endsWith(".cube"));

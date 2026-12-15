@@ -36,6 +36,7 @@ public final class MainActivity extends Panel implements ReceiverService.Ui,Phot
     final android.util.LruCache<String,Bitmap> swatches=new android.util.LruCache<>(96);
     LibraryData library;
     LibraryDialog manager;
+    LookCompare comparison;
     final android.util.LruCache<String,Bitmap> icons=new android.util.LruCache<>(50);
     SharedPreferences prefs;
     LinearLayout recent,lookRow,empty;
@@ -56,7 +57,7 @@ public final class MainActivity extends Panel implements ReceiverService.Ui,Phot
     volatile int loadSeq,renderSeq,thumbSeq,historySeq;
     int amount;
     boolean busy,waiting,automatic=true,burst,immersed,showSecret;
-    boolean picking;
+    boolean picking,loadingCatalogue=true;
     volatile boolean closed;
     Look chosen=Look.ORIGINAL,renderLook=Look.ORIGINAL,requestedLook;
     volatile int choiceSeq;
@@ -97,13 +98,13 @@ public final class MainActivity extends Panel implements ReceiverService.Ui,Phot
         dir=PhotoStore.folder(this);
         luts=new File(getFilesDir(),"looks");luts.mkdirs();
         restoreId=prefs.getString("look","plain");
-        amount=prefs.getInt("amount",100);
         burst=prefs.getBoolean("burst",true);
         lookStore=new LookStore(luts);
         looks.put(Look.ORIGINAL.id,Look.ORIGINAL);
         for(int k=0;k<4;k++){Look l=Look.preset(k);looks.put(l.id,l);}
         chosen=renderLook=looks.getOrDefault(restoreId,Look.ORIGINAL);
         library=new LibraryData(this);
+        amount=library.strength(chosen);
         direct=new DirectController(this);
         monitor=new CableMonitor(this);
         buildScreen();
@@ -112,7 +113,7 @@ public final class MainActivity extends Panel implements ReceiverService.Ui,Phot
         File[] items=PhotoStore.history(dir);
         if(items.length>0){lastSeen=ReceiverService.last;showFile(items[0],false,false);}
         refreshState();
-        imports.execute(this::loadLooks);
+        imports.execute(()->loadLooks(false));
         if(state==null)monitor.usbIntent(getIntent());
     }
     @Override protected void onNewIntent(Intent intent){
@@ -148,6 +149,7 @@ public final class MainActivity extends Panel implements ReceiverService.Ui,Phot
         closed=true;loadSeq++;renderSeq++;thumbSeq++;historySeq++;
         direct.close();
         if(manager!=null)manager.dismiss();
+        if(comparison!=null)comparison.dismiss();
         if(connection!=null)connection.dismiss();
         main.removeCallbacksAndMessages(null);
         io.shutdown();imports.shutdownNow();colors.shutdownNow();thumbs.shutdownNow();
@@ -193,7 +195,7 @@ public final class MainActivity extends Panel implements ReceiverService.Ui,Phot
         slider.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){
             public void onProgressChanged(SeekBar s,int p,boolean user){
                 amount=p;strengthValue.setText(p+"%");plane.amount(p);monitor.grade();
-                prefs.edit().putInt("amount",amount).apply();
+                if(user)library.strength(chosen,amount);
             }
             public void onStartTrackingTouch(SeekBar s){}
             public void onStopTrackingTouch(SeekBar s){}
@@ -444,12 +446,14 @@ public final class MainActivity extends Panel implements ReceiverService.Ui,Phot
         d.note("用一根 USB-C 线接相机，机身选「遥控拍摄/传输」和「目的地＋拍摄装置」，传 JPEG。点「USB → 遥控拍摄/控制」，授权后等就绪，再按机身快门。「仅拍摄装置」也可从卡上收图。");
         d.note("轻点照片或上下轻扫，隐藏或唤回悬浮工具。双击或双指缩放，放大后可拖动。");
         d.note("竖屏顶部是操作栏，底部可选照片、切换 LUT 和调强度。横屏时照片条在左侧，操作栏在右侧。");
+        d.note("「工具」在竖屏右边、横屏上方，跟随照片和 LUT 条一起收起。点「试色」并排比较不同 LUT，点「辅助」查看监看工具。");
+        d.note("「保留」将照片和调色单独存到本机。点「工具 → 已保留的照片」可批量导出，卸载应用会清除保留的文件。");
         d.note("点「横屏」或「竖屏」固定方向，长按恢复跟随手机传感器。系统自动旋转关闭时仍可四向转屏。");
         d.note("在照片上左右滑动切换 LUT，长按看原图。点「更多」可查看文件名和尺寸、打开本机照片或导入 LUT。");
         d.note("长按快捷栏中的 LUT 打开 LUT 库。长按库中的条目可拖到底部快捷栏，点按栏位可移出。");
         d.note("两个库在「搜索」左边可切换图标和列表，分别记住视图、分组、组内排序和收藏筛选。点「⋯」可指定风格。");
         d.note("查看旧照片时暂停跟随，点「↑ 最新」恢复。连拍收图按到达顺序显示。");
-        d.note("支持 2–65 阶 .cube。照片按 sRGB 预览，建议使用适合普通 JPEG 的 LUT。");
+        d.note("支持 2–65 阶 .cube 和 .zip 色表包。每款 LUT 单独记忆强度，支持包内清单的建议强度。照片按 sRGB 预览。");
         d.note("本机仅缓存最近 48 张、最多 512 MB。清理缓存不会修改相机卡或系统相册。");
         d.note("保存预览会在相册 Pictures/FrameLUT 新建 JPEG，长边最高 2560 像素，不含原片 EXIF。");
         gap(d.body,8);
@@ -722,6 +726,7 @@ public final class MainActivity extends Panel implements ReceiverService.Ui,Phot
     private void applyLook(Look l,Look table,boolean record){
         requestedLook=null;
         chosen=l;renderLook=table;restoreId=l.id;
+        slider.setProgress(library.strength(l));
         if(record){
             library.selected(l,current);
             prefs.edit().putString("look",chosen.id).apply();
@@ -781,7 +786,7 @@ public final class MainActivity extends Panel implements ReceiverService.Ui,Phot
             ClipData batch=data.getClipData();
             Uri single=data.getData();
             if(batch==null&&single==null)return;
-            if(batch!=null)toast("正在导入 "+batch.getItemCount()+" 个 LUT");
+            toast(batch==null?"正在导入 LUT…":"正在导入 "+batch.getItemCount()+" 个文件");
             imports.execute(()->importLooks(batch,single));
             return;
         }
@@ -806,54 +811,87 @@ public final class MainActivity extends Panel implements ReceiverService.Ui,Phot
         }catch(Exception problem){post(()->toast("导入失败，请选用 64 MB 内的照片"));}
         finally{if(temp!=null&&temp.exists())temp.delete();}
     }
-    void loadLooks(){
+    void restoreParkPack(){
+        if(loadingCatalogue){toast("正在载入色表，请稍后重试");return;}
+        loadingCatalogue=true;
+        toast("正在检查中式公园 · 早八…");
+        imports.execute(()->loadLooks(true));
+    }
+    // This runs before picker imports on the same executor. The completion flag
+    // lets removed looks stay removed, and interrupted installs resume by digest.
+    void loadLooks(boolean restore){
+        LookPack pack=new LookPack(lookStore);
+        boolean provision=restore||!prefs.getBoolean("park_morning_v1",false);
+        if(provision){
+            File temp=null;
+            try{
+                temp=lookStore.stagingFile();
+                PhotoStore.copy(getAssets().open("park-morning-10.zip"),temp,LookPack.ZIP_LIMIT);
+                pack.read(temp);
+                library.packStrengths(pack.strengths);
+            }catch(IOException|RuntimeException|OutOfMemoryError e){
+                pack.failed("内置色表包读取失败");
+            }finally{if(temp!=null)temp.delete();}
+        }
         List<Look> extra=lookStore.list();
-        if(extra.isEmpty())return;
         post(()->{
-            for(Look item:extra)looks.put(item.id,item);
+            loadingCatalogue=false;
+            // Preserve existing object identities when restoring a removed pack.
+            for(Look item:extra)if(item.source.isFile())looks.putIfAbsent(item.id,item);
+            if(provision){
+                for(Look item:pack.members){
+                    Look look=looks.get(item.id);
+                    if(look!=null&&!library.onShelf(look.id))library.place(look,library.pinned().size());
+                }
+                boolean complete=pack.members.size()==10&&pack.failures==0;
+                if(complete)prefs.edit().putBoolean("park_morning_v1",true).apply();
+                if(!complete)toast("内置色表未全部载入，可在工具中重新添加");
+                else if(restore)toast("中式公园 · 早八的 10 款 LUT 已加入快捷栏");
+            }
             Look saved=looks.get(restoreId);
-            if(saved!=null&&saved.source!=null&&requestedLook==null)selectLook(saved,false);
+            if(!restore&&saved!=null&&saved.source!=null&&requestedLook==null)selectLook(saved,false);
             fillLookBar();dataChanged();
         });
     }
     void importLooks(ClipData batch,Uri single){
         int total=batch==null?1:batch.getItemCount();
-        List<Look> saved=new ArrayList<>();
+        LookPack pack=new LookPack(lookStore);
         long update=SystemClock.uptimeMillis();
-        String firstError=null;
         for(int i=0;i<total&&!closed;i++){
             Uri uri=batch==null?single:batch.getItemAt(i).getUri();
-            try{saved.add(importLook(uri));}
+            try{importLook(uri,pack);}
             catch(Exception|OutOfMemoryError bad){
-                if(firstError==null)firstError=bad instanceof IOException&&bad.getMessage()!=null?bad.getMessage():"读取 LUT 失败";
+                pack.failed(bad instanceof IOException&&bad.getMessage()!=null?bad.getMessage():"读取 LUT 失败");
             }
             if(i+1<total&&SystemClock.uptimeMillis()-update>5000){
                 int done=i+1;update=SystemClock.uptimeMillis();
                 post(()->toast("正在导入 LUT · "+done+" / "+total));
             }
         }
-        final String error=firstError;
+        library.packStrengths(pack.strengths);
         post(()->{
-            if(saved.isEmpty()){toast(error==null?"未选择 LUT":error);return;}
-            for(Look item:saved)looks.put(item.id,item);
-            if(manager==null){
-                if(total==1)choose(saved.get(0));
-                else if(hasWindowFocus())openLibrary(false);
-            }else dataChanged();
-            toast(total==1?"已导入 LUT 库 · "+saved.get(0).name:
-                "已导入 "+saved.size()+" 个 LUT"+(error==null?"":"，失败 "+(total-saved.size())+" 个 · "+error));
+            if(!pack.saved.isEmpty()){
+                for(Look item:pack.saved)looks.put(item.id,item);
+                if(manager==null){
+                    if(pack.saved.size()==1&&total==1)choose(pack.saved.get(0));
+                    else if(hasWindowFocus())openLibrary(false);
+                }else dataChanged();
+            }
+            toast(pack.summary());
         });
     }
-    Look importLook(Uri uri)throws IOException{
+    void importLook(Uri uri,LookPack pack)throws IOException{
         if(uri==null||!"content".equals(uri.getScheme()))throw new IOException("请从系统文件中选择");
-        File temp=null;
+        String name=displayName(uri,"Custom.cube");
+        String ext=name.toLowerCase(Locale.ROOT);
+        boolean zip=ext.endsWith(".zip");
+        if(!zip&&!ext.endsWith(".cube"))throw new IOException("请选用 .cube 或 .zip 文件");
+        File temp=lookStore.stagingFile();
         try{
-            String name=displayName(uri,"Custom.cube");
-            if(!name.toLowerCase(Locale.ROOT).endsWith(".cube"))throw new IOException("请选用 .cube 文件");
-            temp=File.createTempFile("look-",".part",luts);
-            PhotoStore.copy(getContentResolver().openInputStream(uri),temp,LookStore.FILE_LIMIT);
-            return lookStore.install(temp,name);
-        }finally{if(temp!=null&&temp.exists())temp.delete();}
+            PhotoStore.copy(getContentResolver().openInputStream(uri),temp,zip?LookPack.ZIP_LIMIT:LookStore.FILE_LIMIT);
+            if(zip)pack.read(temp);
+            else pack.saved.add(lookStore.install(temp,name));
+        }finally{if(temp.exists())temp.delete();}
     }
     void export(){
         if(waiting||busy||original==null||rendered==null||picking)return;

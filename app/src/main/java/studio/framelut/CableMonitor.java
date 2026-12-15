@@ -84,6 +84,7 @@ final class CableMonitor {
     private volatile Session current;
     private Panel.Sheet sheet;
     private Panel.Sheet propertySheet;
+    private Panel.Sheet toolsSheet;
     private GuideChoices guideChoices;
     private TextView info;
     private String last="";
@@ -115,6 +116,98 @@ final class CableMonitor {
         return current.side.isEmpty()?lut:current.side+"\n"+lut;
     }
     void grade(){if(active())current.grade();}
+    boolean aidEnabled(String key){return a.prefs.getBoolean("monitor_"+key,false);}
+    void toggleAid(String key){
+        a.prefs.edit().putBoolean("monitor_"+key,!aidEnabled(key)).apply();
+        grade();
+    }
+    private int aidMask(){
+        return (aidEnabled("zebra")?MonitorView.ZEBRA:0)
+            |(aidEnabled("peaking")?MonitorView.PEAKING:0)
+            |(aidEnabled("false_color")?MonitorView.FALSE_COLOR:0)
+            |(aidEnabled("histogram")?MonitorView.HISTOGRAM:0)
+            |(aidEnabled("post_lut")?MonitorView.POST_LUT:0);
+    }
+    private static final float[] ASPECTS={0,1,4f/5,16f/9,2.39f,9f/16};
+    private int choice(String key,int fallback,int length){
+        int index=a.prefs.getInt("monitor_"+key,fallback);
+        return index<0||index>=length?fallback:index;
+    }
+    private static final int[] LEVELS={70,85,90,95,100};
+    private LinearLayout toolsRow(Panel.Sheet d){
+        a.gap(d.body,7);
+        return a.add(d.body,a.group(false),MATCH,44,0);
+    }
+    private void aidButton(LinearLayout row,String key,String on,String off){
+        if(row.getChildCount()>0)a.gap(row,7);
+        TextView button=a.add(row,a.pill("",TEXT,SOFT,()->{}),0,MATCH,1);
+        Runnable render=()->{
+            boolean enabled=aidEnabled(key);
+            button.setText(enabled?on:off);
+            button.setTextColor(enabled?ACCENT:TEXT);
+            button.setSelected(enabled);
+            button.setContentDescription(button.getText());
+        };
+        button.setOnClickListener(v->{toggleAid(key);render.run();});
+        render.run();
+    }
+    private void options(Panel.Sheet d,String title,String key,int fallback,String... labels){
+        a.gap(d.body,12);note(d,title);
+        TextView[] buttons=new TextView[labels.length];
+        Runnable render=()->{
+            int selected=choice(key,fallback,labels.length);
+            for(int i=0;i<buttons.length;i++){
+                buttons[i].setSelected(i==selected);
+                buttons[i].setTextColor(i==selected?BG:TEXT);
+                buttons[i].setBackground(a.box(i==selected?ACCENT:SOFT,22,0));
+            }
+        };
+        LinearLayout row=null;
+        int columns=labels.length>5?3:labels.length;
+        for(int i=0;i<labels.length;i++){
+            final int index=i;
+            if(i%columns==0)row=toolsRow(d);else a.gap(row,5);
+            buttons[i]=a.add(row,a.pill(labels[i],TEXT,SOFT,()->{
+                a.prefs.edit().putInt("monitor_"+key,index).apply();
+                render.run();grade();
+            }),0,MATCH,1);
+            a.pad(buttons[i],2,0);
+            buttons[i].setContentDescription(title+" "+labels[i]);
+        }
+        render.run();
+    }
+    void openTools(){
+        if(toolsSheet!=null||a.closed)return;
+        Panel.Sheet d=a.new Sheet("监看辅助");toolsSheet=d;
+        d.dismissAction=()->{if(toolsSheet==d)toolsSheet=null;};
+        if(!active())action(d,"试用动态色卡",true,()->{
+            d.dismiss();launch(null);
+            if(active()&&current.device==null)a.toast("点「辅助 → 模拟拍照」可生成测试照片并回看");
+        });
+        else{
+            Session session=current;
+            if(!showing())action(d,"返回实时监看",true,()->{d.dismiss();resume();});
+            else if(session.device==null)action(d,"模拟拍照并回看",true,()->{
+                d.dismiss();session.captureChart=true;
+            });
+            if(session.device==null)action(d,"停止测试色卡",false,()->{d.dismiss();if(current==session)stop();});
+        }
+        d.note("仅叠加在实时画面上。长按查看原色时会隐藏本页效果。");
+        LinearLayout exposure=toolsRow(d);
+        aidButton(exposure,"histogram","直方图 · 开","直方图 · 关");
+        aidButton(exposure,"zebra","斑马纹 · 开","斑马纹 · 关");
+        LinearLayout focus=toolsRow(d);
+        aidButton(focus,"peaking","对焦峰值 · 开","对焦峰值 · 关");
+        aidButton(focus,"false_color","伪色 · 开","伪色 · 关");
+        aidButton(toolsRow(d),"post_lut","曝光分析  ·  LUT 后","曝光分析  ·  LUT 前");
+        options(d,"斑马纹亮度阈值","threshold",3,"70%","85%","90%","95%","100%");
+        options(d,"峰值颜色","peak_color",0,"红色","黄色","青色");
+        options(d,"峰值灵敏度","sensitivity",1,"低","中","高");
+        options(d,"画幅参考线","aspect",0,"关闭","1:1","4:5","16:9","2.39:1","9:16");
+        d.note("亮度按 SDR 预览信号估算。直方图、斑马纹和伪色共用分析位置。峰值根据输入画面的边缘反差显示。");
+        d.note("伪色按亮度分段。紫色低于 5%，蓝色 5–15%，绿色 40–50%，粉色 60–70%，黄色 90–95%，红色达到 95%。");
+        d.show();
+    }
     void photoReceived(){if(active()){current.received++;refresh();}}
     void review(){if(showing())current.visible(false);}
     void resume(){
@@ -495,6 +588,7 @@ final class CableMonitor {
             if(!list.driver)d.note("此手机无法加载 UVC 视频库，单线拍照仍可使用。");
             action(d,"用动态色卡测试 LUT",false,()->{d.dismiss();launch(null);});
         }
+        action(d,"监看辅助",false,()->{d.dismiss();openTools();});
         action(d,"查看 USB 连接记录",false,this::showHistory);
         d.show();
     }
@@ -552,6 +646,7 @@ final class CableMonitor {
     void destroy(){
         stop();
         if(sheet!=null)sheet.dismiss();
+        if(toolsSheet!=null)toolsSheet.dismiss();
         a.unregisterReceiver(receiver);
     }
 
@@ -562,7 +657,7 @@ final class CableMonitor {
         final int card=a.prefs.getInt("direct_slot",1);
         final boolean lastOnly=a.prefs.getBoolean("direct_latest",true);
         final ExecutorService decode=Executors.newSingleThreadExecutor();
-        volatile boolean visible=true;
+        volatile boolean visible=true,captureChart;
         boolean compare,slide,hadFrames,bulkVideo;
         int received,fps,zeroSeconds,requested;
         volatile int width=1280,height=720;
@@ -629,6 +724,9 @@ final class CableMonitor {
         }
         void grade(){
             view.guides(guideMask());
+            view.aids(compare?0:aidMask(),LEVELS[choice("threshold",3,LEVELS.length)],
+                choice("peak_color",0,3),choice("sensitivity",1,3),
+                compare?0:ASPECTS[choice("aspect",0,ASPECTS.length)]);
             if(remote)view.options(a.prefs.getBoolean("remote_af",true),!compare&&a.prefs.getBoolean("remote_detail",true));
             view.grade(a.renderLook,compare?0:a.amount);
             if(remote&&camera!=null)a.overlay.monitorChanged();
@@ -786,19 +884,74 @@ final class CableMonitor {
             if(accepting())view.frame(data,offset,length);
         }
         void format(int w,int h){width=w;height=h;view.format(w,h);}
+        void saveChart(Bitmap frame){
+            File part=null;
+            try{
+                part=File.createTempFile("chart-",".part",a.dir);
+                try(OutputStream out=new FileOutputStream(part)){
+                    if(!frame.compress(Bitmap.CompressFormat.JPEG,95,out))throw new IOException();
+                }
+                File file;
+                // Keep the capacity check and publication under the same lock
+                // as a concurrent FTP transfer. A test shot must never evict a photo.
+                synchronized(PhotoStore.class){
+                    if(stopped())return;
+                    File[] history=PhotoStore.history(a.dir);
+                    long bytes=part.length();
+                    for(File f:history)bytes+=f.length();
+                    if(history.length>=PhotoStore.MAX_COUNT||bytes>PhotoStore.MAX_BYTES){
+                        a.post(()->a.toast("缓存已满，为保留现有照片，未保存测试色卡"));
+                        return;
+                    }
+                    file=PhotoStore.publish(part,"FrameLUT-Test-"+System.currentTimeMillis()+".jpg");
+                }
+                LibraryData.received(a,file,"模拟拍照");
+                a.post(()->{
+                    a.fillHistory();
+                    if(stopped())return;
+                    lastJpeg=file;received++;
+                    a.library.rememberLook(file,a.chosen);
+                    a.review(file);
+                    a.toast("模拟照片已加入照片库，点「监看」继续测试");
+                });
+            }catch(IOException|RuntimeException e){a.post(()->a.toast("测试照片保存失败，请检查剩余空间"));}
+            finally{if(part!=null)part.delete();}
+        }
         void chart(){
             Paint paint=new Paint(Paint.ANTI_ALIAS_FLAG);
             int[] bars={0xffeeeeee,0xffeed241,0xff30d8df,0xff43bc6a,0xffdb4ba8,0xffea443a,0xff3464eb,0xff171719};
             long start=SystemClock.uptimeMillis();
+            RectF star=new RectF();
             try{
                 while(!stopped()){
+                    if(!visible){Thread.sleep(100);continue;}
                     long time=SystemClock.uptimeMillis();
-                    Canvas c=output.lockCanvas(null);
+                    Bitmap shot=null;
+                    if(captureChart){
+                        captureChart=false;
+                        try{shot=Bitmap.createBitmap(width,height,Bitmap.Config.ARGB_8888);}
+                        catch(OutOfMemoryError error){a.post(()->a.toast("内存不足，未拍摄测试照片"));}
+                    }
+                    Canvas c=shot==null?output.lockCanvas(null):new Canvas(shot);
                     try{
                         int w=c.getWidth(),h=c.getHeight();
                         for(int i=0;i<bars.length;i++){
                             paint.setColor(bars[i]);c.drawRect(i*w/8,0,(i+1)*w/8,h*.68f,paint);
                         }
+                        // A Siemens star supplies sharp edges in every direction. A slow
+                        // grey sweep crosses the exposure thresholds without a camera.
+                        float r=h*.172f,cx=w*.5f,cy=h*.34f;
+                        star.set(cx-r,cy-r,cx+r,cy+r);
+                        paint.setColor(Color.WHITE);c.drawCircle(cx,cy,r+3,paint);
+                        paint.setColor(Color.BLACK);
+                        for(int i=0;i<36;i++)c.drawArc(star,i*10,5,true,paint);
+                        int level=(int)Math.round(127.5+127.5*Math.sin((time-start)*Math.PI/3000));
+                        paint.setColor(Color.rgb(level,level,level));
+                        c.drawRect(w*.65f,h*.23f,w*.85f,h*.45f,paint);
+                        paint.setColor(level<128?Color.WHITE:Color.BLACK);
+                        paint.setTextSize(h*.05f);paint.setTextAlign(Paint.Align.CENTER);
+                        c.drawText((level*100+127)/255+"%",w*.75f,h*.357f,paint);
+                        paint.setTextAlign(Paint.Align.LEFT);
                         for(int i=0;i<16;i++){
                             paint.setColor(Color.rgb(i*17,i*17,i*17));c.drawRect(i*w/16,h*.68f,(i+1)*w/16,h*.82f,paint);
                         }
@@ -806,7 +959,11 @@ final class CableMonitor {
                         paint.setColor(Color.WHITE);paint.setTextSize(h*.042f);
                         c.drawText("FrameLUT    /    LUT TEST    ·    720p",w*.045f,h*.92f,paint);
                         c.drawCircle(w*(.55f+.40f*((time-start)%3000/3000f)),h*.90f,h*.022f,paint);
-                    }finally{output.unlockCanvasAndPost(c);}
+                        if(shot!=null)saveChart(shot);
+                    }finally{
+                        if(shot==null)output.unlockCanvasAndPost(c);
+                        else shot.recycle();
+                    }
                     Thread.sleep(Math.max(1,33+time-SystemClock.uptimeMillis()));
                 }
             }catch(InterruptedException e){Thread.currentThread().interrupt();}

@@ -3,10 +3,12 @@ package studio.framelut;
 import android.app.*;
 import android.content.Intent;
 import android.content.pm.ActivityInfo;
+import android.graphics.Bitmap;
 import android.graphics.Rect;
 import android.os.*;
 import android.view.*;
 import android.widget.EditText;
+import android.widget.LinearLayout;
 import android.widget.TextView;
 import java.lang.reflect.Field;
 import java.nio.charset.StandardCharsets;
@@ -35,8 +37,8 @@ public final class PreviewOverlayTest extends Instrumentation {
     }
     private Rect bounds(View t){
         Rect r=new Rect();
-        check(t.isShown()&&t.getAlpha()==1&&t.getGlobalVisibleRect(r),"Readout disappeared");
-        check(r.width()==t.getWidth()&&r.height()==t.getHeight(),"Readout clipped");
+        check(t.isShown()&&t.getAlpha()==1&&t.getGlobalVisibleRect(r),"View disappeared: "+t);
+        check(r.width()==t.getWidth()&&r.height()==t.getHeight(),"View clipped: "+t);
         return r;
     }
     private void tap(View t){
@@ -57,9 +59,83 @@ public final class PreviewOverlayTest extends Instrumentation {
         if(failure!=null)throw failure;
         SystemClock.sleep(210);waitForIdleSync();
     }
+    private View toolbar(String name){
+        try{
+            Field f=PreviewOverlay.class.getDeclaredField(name);
+            f.setAccessible(true);
+            return (View)f.get(a.overlay);
+        }catch(ReflectiveOperationException e){throw new AssertionError("Missing toolbar "+name,e);}
+    }
+    private Rect checkExtras(boolean landscape){
+        LinearLayout extras=(LinearLayout)toolbar("extras");
+        Rect screen=bounds(a.viewBox),area=bounds(extras);
+        check(extras.getOrientation()==(landscape?LinearLayout.HORIZONTAL:LinearLayout.VERTICAL),"Extras orientation");
+        if(landscape){
+            check(Math.abs(area.top-screen.top-a.dp(12))<=1&&Math.abs(area.centerX()-screen.centerX())<=1,
+                    "Extras should be centered at top: "+area);
+        }else{
+            check(Math.abs(screen.right-area.right-a.dp(12))<=1&&area.top>=bounds(toolbar("actions")).bottom,
+                    "Extras should be on right below actions: "+area);
+        }
+        for(String name:new String[]{"actions","rail","dock"}){
+            Rect other=bounds(toolbar(name));
+            check(!Rect.intersects(area,other),"Extras overlap "+name+": "+area+" and "+other);
+        }
+        Set<String> labels=new HashSet<>();
+        for(int i=0;i<extras.getChildCount();i++){
+            TextView button=(TextView)extras.getChildAt(i);
+            check(area.contains(bounds(button))&&button.isClickable(),"Unreachable extra action "+button.getText());
+            labels.add(button.getText().toString());
+        }
+        check(labels.containsAll(Arrays.asList("工具","试色","保留","辅助")),"Missing photo actions "+labels);
+        return area;
+    }
+    private void exerciseExtras(boolean landscape)throws Throwable{
+        Bitmap placeholder=Bitmap.createBitmap(2,2,Bitmap.Config.ARGB_8888);
+        Rect initial=new Rect();
+        try{
+            step(()->{
+                // Exercise the widest set of controls even on a fresh install, without importing anything.
+                if(a.original==null)a.original=placeholder;
+                a.overlay.updateActions(true);
+                toolbar("rail").setVisibility(View.VISIBLE);
+            });
+            step(()->{
+                initial.set(checkExtras(landscape));
+                // Drive a half drag synchronously so the fade check also works with animations disabled.
+                a.overlay.drag(a.dp(38)/2f);
+                View layer=toolbar("layer"),extras=toolbar("extras");
+                check(Math.abs(layer.getAlpha()-.5f)<.01f,"Toolbar fade did not reach half opacity");
+                for(String name:new String[]{"actions","rail","dock","extras"}){
+                    View panel=toolbar(name);
+                    check(panel.getParent()==layer&&panel.isShown()&&panel.getAlpha()==1f,name+" does not share the fade");
+                }
+                check(landscape?extras.getTranslationY()<0&&extras.getTranslationX()==0:
+                        extras.getTranslationX()>0&&extras.getTranslationY()==0,"Extras slide toward the wrong edge");
+                a.overlay.setVisible(false,true);
+            });
+            step(()->{
+                check(toolbar("layer").getAlpha()==0f,"Hidden overlay retained opacity");
+                for(String name:new String[]{"actions","rail","dock","extras"})
+                    check(!toolbar(name).isShown(),name+" remained visible when tools hid");
+                a.overlay.setVisible(true,true);
+            });
+            step(()->{
+                check(toolbar("layer").getAlpha()==1f,"Toolbar opacity did not recover");
+                check(initial.equals(checkExtras(landscape)),"Extras moved after restoring the overlay");
+            });
+        }finally{
+            runOnMainSync(()->{
+                if(a.original==placeholder)a.original=null;
+                a.refreshState();a.overlay.layoutHistory();a.overlay.setVisible(!a.immersed,false);
+                placeholder.recycle();
+            });
+        }
+    }
     private void exercise(boolean landscape)throws Throwable{
         step(()->a.setRequestedOrientation(landscape?ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE:ActivityInfo.SCREEN_ORIENTATION_PORTRAIT));
         SystemClock.sleep(550);
+        exerciseExtras(landscape);
         step(()->{
             check((a.viewBox.getWidth()>a.viewBox.getHeight())==landscape,"Unexpected orientation");
             a.overlay.readouts(BAR,SIDE);bar=find(BAR);side=find(SIDE);
@@ -188,7 +264,7 @@ public final class PreviewOverlayTest extends Instrumentation {
             int requested=a.getRequestedOrientation();
             try{exercise(true);exercise(false);exerciseLibrary();}
             finally{runOnMainSync(()->a.setRequestedOrientation(requested));}
-            result.putString("stream","PASS: landscape and portrait, independent readouts, 137 LUTs across three pages, reverse paging and thumbnail decoding");
+            result.putString("stream","PASS: landscape and portrait extras placement, toolbar fade and restore, independent readouts, 137 LUTs across three pages, reverse paging and thumbnail decoding");
             finish(Activity.RESULT_OK,result);
         }catch(Throwable e){
             result.putString("stream","FAIL: "+e.getClass().getSimpleName()+" "+e.getMessage()+hit);

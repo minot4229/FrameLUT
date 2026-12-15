@@ -17,6 +17,13 @@ final class LibraryData {
     LibraryData(MainActivity activity){
         a=activity;
         db=a.getSharedPreferences(DB,Context.MODE_PRIVATE);
+        // The previous release had one slider value, meaningful only for its last selected LUT.
+        if(a.prefs.contains("amount")){
+            String key=prefix(false,a.restoreId)+"strength";
+            if(!a.restoreId.equals(Look.ORIGINAL.id)&&!db.contains(key))
+                db.edit().putInt(key,a.prefs.getInt("amount",100)).apply();
+            a.prefs.edit().remove("amount").apply();
+        }
         long when=0;
         try{when=a.getPackageManager().getPackageInfo(a.getPackageName(),0).firstInstallTime;}
         catch(Exception ignored){}
@@ -98,6 +105,22 @@ final class LibraryData {
     void rememberLook(File file,Look l){
         String key=prefix(true,file.getName());
         db.edit().putString(key+"lut",l.id).putString(key+"lastStyle",style(l)).apply();
+    }
+    int strength(Look l){
+        return l==Look.ORIGINAL?0:db.getInt(prefix(false,l.id)+"strength",100);
+    }
+    void strength(Look l,int value){
+        if(l!=Look.ORIGINAL&&value>=0&&value<=100)
+            db.edit().putInt(prefix(false,l.id)+"strength",value).apply();
+    }
+    void packStrengths(Map<Look,Integer> defaults){
+        if(defaults.isEmpty())return;
+        SharedPreferences.Editor edit=db.edit();
+        for(Map.Entry<Look,Integer> entry:defaults.entrySet()){
+            String key=prefix(false,entry.getKey().id)+"strength";
+            if(!db.contains(key))edit.putInt(key,entry.getValue());
+        }
+        edit.apply();
     }
     void favorite(boolean photo,Item item){db.edit().putBoolean(prefix(photo,item.id)+"fav",!item.favorite).apply();}
     void tag(boolean photo,Item item,String value){

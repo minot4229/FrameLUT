@@ -59,14 +59,52 @@ final class PhotoStore {
         return dst;
     }
     static Bitmap load(File file,int max)throws IOException{
+        return decode(file,max,false);
+    }
+    private static Bitmap decode(File file,int max,boolean mutable)throws IOException{
         return ImageDecoder.decodeBitmap(ImageDecoder.createSource(file),(decoder,info,source)->{
             int w=info.getSize().getWidth(),h=info.getSize().getHeight();
             if((long)w*h>110_000_000L)throw new IllegalArgumentException("照片尺寸过大");
             double ratio=Math.min(1,max/(double)Math.max(w,h));
             decoder.setTargetSize(Math.max(1,(int)Math.round(w*ratio)),Math.max(1,(int)Math.round(h*ratio)));
             decoder.setAllocator(ImageDecoder.ALLOCATOR_SOFTWARE);
+            decoder.setMutableRequired(mutable);
             decoder.setTargetColorSpace(ColorSpace.get(ColorSpace.Named.SRGB));
         });
+    }
+
+    // One mutable sRGB bitmap per export. Never allocate a second full-size image to mix the LUT.
+    static Bitmap graded(File file,int max,Look look,int strength,java.util.function.BooleanSupplier stop)throws IOException{
+        if(stop.getAsBoolean())throw new InterruptedIOException();
+        Bitmap image=decode(file,max,true);
+        boolean ready=false;
+        try{
+            if(stop.getAsBoolean())throw new InterruptedIOException();
+            if(look!=Look.ORIGINAL&&strength>0){
+                // Keep both pixel buffers together under 1 MiB, including extreme panoramas.
+                int w=image.getWidth(),h=image.getHeight(),cols=Math.min(w,131072),rows=Math.min(32,131072/cols);
+                int alpha=(strength*255+50)/100;
+                int[] chunk=new int[cols*rows],base=alpha<255?new int[chunk.length]:null;
+                for(int y=0;y<h;y+=rows)for(int x=0;x<w;x+=cols){
+                    if(stop.getAsBoolean())throw new InterruptedIOException();
+                    int width=Math.min(cols,w-x),height=Math.min(rows,h-y),count=width*height;
+                    image.getPixels(chunk,0,width,x,y,width,height);
+                    if(base!=null)System.arraycopy(chunk,0,base,0,count);
+                    look.apply(chunk,count);
+                    if(base!=null)for(int i=0;i<count;i++)chunk[i]=blend(base[i],chunk[i],alpha);
+                    image.setPixels(chunk,0,width,x,y,width,height);
+                }
+            }
+            ready=true;
+            return image;
+        }finally{if(!ready)image.recycle();}
+    }
+    private static int blend(int a,int b,int alpha){
+        int inv=255-alpha;
+        int r=(((a>>16)&255)*inv+((b>>16)&255)*alpha+127)/255;
+        int g=(((a>>8)&255)*inv+((b>>8)&255)*alpha+127)/255;
+        int blue=((a&255)*inv+(b&255)*alpha+127)/255;
+        return 0xff000000|(r<<16)|(g<<8)|blue;
     }
     static void copy(InputStream source,File out,long limit)throws IOException{
         if(source==null)throw new IOException("文件不可读");

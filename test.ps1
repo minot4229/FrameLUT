@@ -4,24 +4,25 @@ $bin=Join-Path $ToolHome 'jdk\bin'
 $out=Join-Path $PSScriptRoot 'build\tests'
 $src=Join-Path $PSScriptRoot 'app\src\main\java\studio\framelut'
 New-Item -ItemType Directory -Path $out -Force | Out-Null
-$classes = 'Look','LookStore','PhotoFtp','PtpTransport','PtpWire','UsbPtpPackets','SonyLive','SonyFocus','SonyInfo','SonyPhotos','SonyHost','CameraAccount','LibraryOrder','UsbDiscovery','UvcModes','SonyMjpeg','MjpegQueue' | ForEach-Object { "$src\$_.java" }
-$tests = 'CoreTest','LookStoreTest','PtpWireTest','SonyPhotosTest','CameraAccountTest','LibraryOrderTest','MonitorLutTest','UsbPtpTest','SonyLiveTest','UsbDiscoveryTest','UvcModesTest','SonyMjpegTest','MjpegQueueTest'
+$classes = 'Look','LookStore','LookPack','PickStore','PhotoFtp','PtpTransport','PtpWire','UsbPtpPackets','SonyLive','SonyFocus','SonyInfo','SonyPhotos','SonyHost','CameraAccount','LibraryOrder','UsbDiscovery','UvcModes','SonyMjpeg','MjpegQueue' | ForEach-Object { "$src\$_.java" }
+$tests = 'CoreTest','LookStoreTest','LookPackTest','PickStoreTest','PtpWireTest','SonyPhotosTest','CameraAccountTest','LibraryOrderTest','MonitorLutTest','UsbPtpTest','SonyLiveTest','UsbDiscoveryTest','UvcModesTest','SonyMjpegTest','MjpegQueueTest'
 $sources = $tests | ForEach-Object { "$PSScriptRoot\tests\$_.java" }
 & "$bin\javac.exe" -encoding UTF-8 -d $out @classes @sources
 if ($LASTEXITCODE -ne 0) {throw 'Test compilation failed'}
 foreach ($test in $tests) {
-    & "$bin\java.exe" -cp $out "studio.framelut.$test"
+    & "$bin\java.exe" "-Dframelut.root=$PSScriptRoot" -cp $out "studio.framelut.$test"
     if ($LASTEXITCODE -ne 0) {throw "$test failed"}
 }
 
 if ($AndroidMjpeg) {
-    # The two Android tests stay outside the APK. Use one wired debug device.
+    # The Android tests stay outside the APK. Use one wired debug device.
     $adb=Join-Path $ToolHome 'platform-tools\adb.exe'
     $platform=Join-Path $ToolHome 'platform-35\android.jar'
     $bench=Join-Path $PSScriptRoot 'build\mjpeg-test'
     $classesDir=Join-Path $bench 'classes'
     New-Item -ItemType Directory -Path $classesDir -Force | Out-Null
     & "$bin\javac.exe" --release 8 -encoding UTF-8 -classpath $platform -d $classesDir `
+        "$src\PhotoFtp.java" "$src\PhotoStore.java" "$PSScriptRoot\tests\PhotoExportTest.java" `
         "$src\MjpegQueue.java" "$src\MjpegPreview.java" "$src\SonyMjpeg.java" "$src\UvcModes.java" `
         "$src\MonitorView.java" "$src\Look.java" "$src\FocusLines.java" "$src\SonyFocus.java" "$PSScriptRoot\tests\RemoteGlTest.java" `
         "$PSScriptRoot\tests\MjpegBenchmark.java" "$PSScriptRoot\tests\MjpegPipelineTest.java"
@@ -39,7 +40,7 @@ if ($AndroidMjpeg) {
     try {
         & $adb -s $device shell chmod 444 $remote
         if ($LASTEXITCODE -ne 0) {throw 'Could not mark the test jar read-only'}
-        foreach ($test in 'RemoteGlTest','MjpegBenchmark','MjpegPipelineTest') {
+        foreach ($test in 'PhotoExportTest','RemoteGlTest','MjpegBenchmark','MjpegPipelineTest') {
             & $adb -s $device shell "CLASSPATH=$remote timeout 60 app_process /system/bin studio.framelut.$test"
             if ($LASTEXITCODE -ne 0) {throw "$test failed"}
         }

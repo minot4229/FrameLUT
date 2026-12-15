@@ -14,7 +14,62 @@ public class RemoteGlTest {
         glReadPixels(x,119-y,1,1,GL_RGBA,GL_UNSIGNED_BYTE,b);
         return (b.get(0)&255)<<16|(b.get(1)&255)<<8|(b.get(2)&255);
     }
+    static void checkAids(int program){
+        int assist=glGetUniformLocation(program,"assist");
+        int aspect=glGetUniformLocation(program,"aspect");
+        int amount=glGetUniformLocation(program,"amount");
+        glUniform1f(glGetUniformLocation(program,"detail"),0);
+        glUniform1f(glGetUniformLocation(program,"threshold"),.20f);
+        glUniform1i(assist,MonitorView.ZEBRA);
+        glDrawArrays(GL_TRIANGLES,0,3);
+        check(pixel(80,10)!=pixel(85,10)&&pixel(80,100)==0x222222);
+
+        glUniform1i(assist,MonitorView.PEAKING);
+        glUniform1i(glGetUniformLocation(program,"peakColor"),2);
+        glUniform1f(glGetUniformLocation(program,"sensitivity"),.025f);
+        glDrawArrays(GL_TRIANGLES,0,3);
+        int edge=pixel(80,59);
+        check((edge>>16)<32&&((edge>>8)&255)>230&&(edge&255)>240&&pixel(80,10)==0xff0000);
+        glUniform1i(assist,0);glUniform1f(aspect,1);
+        glDrawArrays(GL_TRIANGLES,0,3);
+        check(pixel(10,100)<0x222222&&pixel(80,100)==0x222222);
+        glUniform1f(aspect,0);
+
+        MonitorView.Histogram graph=new MonitorView.Histogram();
+        check(graph.due(100,false)&&!graph.due(110,false)&&graph.due(110,true));
+        glUseProgram(program);graph.sample();
+        glBindFramebuffer(GL_FRAMEBUFFER,graph.frames[1]);
+        ByteBuffer bins=ByteBuffer.allocateDirect(64*32*4);
+        glReadPixels(0,0,64,32,GL_RGBA,GL_UNSIGNED_BYTE,bins);
+        int total=0;
+        for(int i=0;i<64*32;i++)total+=bins.get(i*4)&255;
+        check(total==96*64&&(bins.get((2*64+8)*4)&255)==192&&(bins.get((29*64+13)*4)&255)==192);
+        glBindFramebuffer(GL_FRAMEBUFFER,0);
+        graph.draw(160,120,160,120,.25f);
+        check(glGetError()==GL_NO_ERROR);
+        glUseProgram(program);glViewport(0,0,160,120);
+
+        // Force all graded pixels to white to distinguish analysis positions.
+        glActiveTexture(GL_TEXTURE1);
+        ByteBuffer white=ByteBuffer.allocateDirect(32);
+        for(int i=0;i<32;i++)white.put(i,(byte)255);
+        glTexImage3D(GL_TEXTURE_3D,0,GL_RGBA8,2,2,2,0,GL_RGBA,GL_UNSIGNED_BYTE,white);
+        glActiveTexture(GL_TEXTURE2);
+        glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA8,256,1,0,GL_RGBA,GL_UNSIGNED_BYTE,ByteBuffer.allocateDirect(1024));
+        glActiveTexture(GL_TEXTURE0);
+        glUniform1f(amount,1);
+        glUniform1i(assist,MonitorView.FALSE_COLOR);
+        glDrawArrays(GL_TRIANGLES,0,3);
+        check((pixel(80,100)&255)>240);
+        glUniform1i(assist,MonitorView.FALSE_COLOR|MonitorView.POST_LUT);
+        glDrawArrays(GL_TRIANGLES,0,3);
+        check((pixel(80,100)>>16)>240&&(pixel(80,100)&255)<32);
+        glUniform1i(assist,0);glUniform1f(amount,0);
+        glDrawArrays(GL_TRIANGLES,0,3);
+        check(pixel(80,100)==0x222222);
+    }
     static void render(){
+        glDisable(GL_DITHER);
         int uvc=MonitorView.monitorProgram(false);
         glDeleteProgram(uvc);
         int program=MonitorView.monitorProgram(true);
@@ -35,6 +90,7 @@ public class RemoteGlTest {
         GLUtils.texSubImage2D(GL_TEXTURE_2D,0,0,0,test);test.recycle();
         float[] m=new float[16];Matrix.setIdentityM(m,0);m[5]=-1;m[13]=1;
         glUniformMatrix4fv(glGetUniformLocation(program,"transform"),1,false,m,0);
+        glUniform2f(glGetUniformLocation(program,"texel"),1f/80,1f/60);
         glUniform1f(glGetUniformLocation(program,"detail"),1);
         glViewport(0,0,160,120);
         glDrawArrays(GL_TRIANGLES,0,3);
@@ -48,6 +104,7 @@ public class RemoteGlTest {
         glUniform1i(guides,3);glDrawArrays(GL_TRIANGLES,0,3);
         check(pixel(53,85)>0x222222&&pixel(120,90)>0x222222);
         glUniform1i(guides,0);glDrawArrays(GL_TRIANGLES,0,3);
+        checkAids(program);
         ByteBuffer b=ByteBuffer.allocate(192).order(ByteOrder.LITTLE_ENDIAN);
         b.putInt(16).putInt(16).putInt(32).putInt(128);
         b.putShort(32,(short)0x68);
@@ -59,7 +116,7 @@ public class RemoteGlTest {
         int border=pixel(40,40);
         check((border&0x00ff00)==0xff00&&(border>>16)<70);
         check(pixel(70,40)==0xff0000&&pixel(38,40)==0xff0000&&glGetError()==GL_NO_ERROR);
-        System.out.println("PASS: UVC and Sony shaders, correct orientation, thirds, diagonal/cross, stacked grids, AF outline and clear centre");
+        System.out.println("PASS: UVC/Sony shaders, orientation, grids, AF, zebra, peaking, aspect guide, GPU histogram, pre/post false colour and reset");
     }
     public static void main(String[] args){
         EGLDisplay d=eglGetDisplay(EGL_DEFAULT_DISPLAY);

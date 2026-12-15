@@ -125,6 +125,8 @@ final class LibraryDialog extends Dialog {
             a.add(root,shelf,MATCH,WRAP,0);
         }else{
             pager=null;previous=pageLabel=next=null;shelf=null;
+            LinearLayout picks=a.add(root,a.group(false),MATCH,48,0);a.pad(picks,12,0);
+            button(picks,"已保留的照片 · 批量导出",ACCENT,0,()->PhotoPicks.show(a)).setBackground(a.box(SOFT,12,0));
         }
         setContentView(root);
         configure(a.getResources().getConfiguration().screenWidthDp);
@@ -289,7 +291,7 @@ final class LibraryDialog extends Dialog {
         int offset=requested==page?scrollY:0;
         entries.removeAllViews();thumbnails.clear();
         if(ordered.isEmpty()){
-            TextView note=a.add(entries,a.label(total==0?(photos?"还没有缓存的照片":"可导入 .cube 色表"):
+            TextView note=a.add(entries,a.label(total==0?(photos?"还没有缓存的照片":"可导入 .cube 或 .zip 色表包"):
                     favorites?"没有匹配的收藏，点星号可取消筛选":"没有匹配的结果",14,MUTED,false),MATCH,94,0);
             note.setGravity(Gravity.CENTER);
         }
@@ -496,7 +498,8 @@ final class LibraryDialog extends Dialog {
                 if(i.id.endsWith(".cube"))option(sheet,"从 LUT 库移除",()->remove(look));
             }
         }else{
-            sheet.note("照片库显示应用缓存。收藏只用于筛选，缓存达到上限时仍会清理旧照片。");
+            option(sheet,"保留照片和当前调色",()->PhotoPicks.keep(a,new File(a.dir,i.id)));
+            sheet.note("当前调色为 "+a.chosen.name+(a.chosen==Look.ORIGINAL?"":" · "+a.amount+"%")+"。保留会单独存一份文件和调色。收藏仅用于筛选，旧缓存仍会清理。");
         }
         sheet.show();
     }

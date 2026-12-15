@@ -41,8 +41,8 @@ android {
         applicationId 'studio.framelut'
         minSdk 29
         targetSdk 34
-        versionCode 28
-        versionName '0.4.15'
+        versionCode 29
+        versionName '0.5.0'
     }
     compileOptions {
         sourceCompatibility JavaVersion.VERSION_1_8
@@ -51,6 +51,8 @@ android {
     packaging {
         jniLibs { useLegacyPackaging = false }
     }
+    // Share the exact archive (including per-look credits) with the download in the README.
+    sourceSets.main.assets.srcDir(rootProject.file('luts'))
     sourceSets.main.jniLibs.srcDir(uvcFiles.map { it.dir('jni') })
 }
 

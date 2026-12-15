@@ -64,7 +64,7 @@ try {
 $manifest = (Get-Content -LiteralPath "$src\AndroidManifest.xml" -Raw -Encoding UTF8).Replace('<manifest xmlns:', '<manifest package="studio.framelut" xmlns:')
 [IO.File]::WriteAllText("$stage\AndroidManifest.xml", $manifest, (New-Object Text.UTF8Encoding($false)))
 Invoke-BuildStep "$bt\aapt2.exe" @('compile','--dir',"$src\res",'-o',"$stage\resources.zip")
-Invoke-BuildStep "$bt\aapt2.exe" @('link','-I',$jar,'--manifest',"$stage\AndroidManifest.xml",'--java',"$stage\gen",'-A',"$src\assets",'-o',"$stage\base.apk","$stage\resources.zip")
+Invoke-BuildStep "$bt\aapt2.exe" @('link','-I',$jar,'--manifest',"$stage\AndroidManifest.xml",'--java',"$stage\gen",'-A',"$src\assets",'-A',"$PSScriptRoot\luts",'-o',"$stage\base.apk","$stage\resources.zip")
 $files = @(Get-ChildItem -Recurse -File -LiteralPath "$src\java","$stage\gen" -Filter '*.java' | ForEach-Object {$_.FullName})
 Invoke-BuildStep "$javaBin\javac.exe" (@('-encoding','UTF-8','--release','8','-classpath',"$jar;$stage\ssh-android.jar;$stage\uvc-android.jar",'-d',"$stage\classes") + $files)
 Invoke-BuildStep "$javaBin\jar.exe" @('cf',"$stage\classes.jar",'-C',"$stage\classes",'.')
