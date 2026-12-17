@@ -1,0 +1,29 @@
+name: iOS simulator
+on:
+  push:
+    paths: ['ios/**', 'luts/**', '.github/workflows/ios.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - run: brew install xcodegen
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+      - working-directory: ios
+        run: |
+          bash prepare.sh
+          swiftc -O Sources/Cube.swift Tests/main.swift -o "$RUNNER_TEMP/check"
+          "$RUNNER_TEMP/check"
+          xcodebuild -project FrameLUT.xcodeproj -scheme FrameLUT -configuration Release -destination 'generic/platform=iOS Simulator' -derivedDataPath build CODE_SIGNING_ALLOWED=NO build
+          cp ../LICENSE .
+          cp -R build/Build/Products/Release-iphonesimulator/FrameLUT.app .
+          test "$(find FrameLUT.app/Looks -name '*.cube' | wc -l)" -eq 10
+          zip -qry FrameLUT-simulator.zip FrameLUT.app LICENSE
+      - uses: actions/upload-artifact@v4
+        with:
+          name: FrameLUT-simulator
+          path: ios/FrameLUT-simulator.zip
